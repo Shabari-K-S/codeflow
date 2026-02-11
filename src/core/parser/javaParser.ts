@@ -72,9 +72,9 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
         return {
             start: { line: startLine, column: startColumn, index: 0 },
             end: { line: endLine, column: endColumn, index: 0 },
-            filename: undefined,
+            filename: '',
             identifierName: undefined
-        } as t.SourceLocation;
+        } as unknown as t.SourceLocation;
     }
 
     private addLoc<T extends t.Node>(node: T, ctx: any): T {
