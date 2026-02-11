@@ -51,6 +51,24 @@ int main() {
 }
 `;
 
+const DEFAULT_JAVA_CODE = `// Welcome to CodeFlow! 🌊
+// Paste your Java code here and click "Visualize"
+
+public class Main {
+    public static int fibonacci(int n) {
+        if (n <= 1) {
+            return n;
+        }
+        return fibonacci(n - 1) + fibonacci(n - 2);
+    }
+
+    public static void main(String[] args) {
+        int result = fibonacci(5);
+        System.out.println("Result: " + result);
+    }
+}
+`;
+
 export const useStore = create<CodeFlowState>((set, get) => ({
     // === State ===
     code: DEFAULT_CODE,
@@ -70,12 +88,13 @@ export const useStore = create<CodeFlowState>((set, get) => ({
         set({ code, flowGraph: null, trace: null, currentStepIndex: -1, playbackState: 'idle' });
     },
 
-    setLanguage: (language: 'javascript' | 'python' | 'c') => {
+    setLanguage: (language: 'javascript' | 'python' | 'c' | 'java') => {
         const currentCode = get().code;
         const isDefaultJS = currentCode === DEFAULT_CODE;
         const isDefaultPy = currentCode === DEFAULT_PYTHON_CODE;
         const isDefaultC = currentCode === DEFAULT_C_CODE;
-        const isDefault = isDefaultJS || isDefaultPy || isDefaultC || currentCode === '';
+        const isDefaultJava = currentCode === DEFAULT_JAVA_CODE;
+        const isDefault = isDefaultJS || isDefaultPy || isDefaultC || isDefaultJava || currentCode === '';
 
         let newCode = currentCode;
         if (isDefault) {
@@ -83,6 +102,8 @@ export const useStore = create<CodeFlowState>((set, get) => ({
                 newCode = DEFAULT_PYTHON_CODE;
             } else if (language === 'c') {
                 newCode = DEFAULT_C_CODE;
+            } else if (language === 'java') {
+                newCode = DEFAULT_JAVA_CODE;
             } else {
                 newCode = DEFAULT_CODE;
             }

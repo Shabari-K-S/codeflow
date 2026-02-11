@@ -39,10 +39,10 @@ export function Header() {
                         onBlur={() => setTimeout(() => setIsDropdownOpen(false), 200)}
                     >
                         <span className="language-icon">
-                            {language === 'javascript' ? '🟨' : language === 'python' ? '🐍' : '🔵'}
+                            {language === 'javascript' ? '🟨' : language === 'python' ? '🐍' : language === 'c' ? '🔵' : '☕'}
                         </span>
                         <span className="language-name">
-                            {language === 'javascript' ? 'JavaScript' : language === 'python' ? 'Python' : 'C'}
+                            {language === 'javascript' ? 'JavaScript' : language === 'python' ? 'Python' : language === 'c' ? 'C' : 'Java'}
                         </span>
                         <span className={`dropdown-arrow ${isDropdownOpen ? 'open' : ''}`}>
                             ▼
@@ -80,6 +80,16 @@ export function Header() {
                             >
                                 <span className="language-icon">🔵</span>
                                 <span>C</span>
+                            </button>
+                            <button
+                                className={`language-option ${language === 'java' ? 'active' : ''}`}
+                                onClick={() => {
+                                    setLanguage('java');
+                                    setIsDropdownOpen(false);
+                                }}
+                            >
+                                <span className="language-icon">☕</span>
+                                <span>Java</span>
                             </button>
                         </div>
                     )}

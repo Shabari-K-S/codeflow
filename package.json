@@ -20,6 +20,7 @@
     "dagre": "^0.8.5",
     "filbert": "^0.1.20",
     "framer-motion": "^12.25.0",
+    "java-parser": "^3.0.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.12.0",

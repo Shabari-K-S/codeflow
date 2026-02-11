@@ -2,8 +2,10 @@ import * as parser from '@babel/parser';
 import * as t from '@babel/types';
 import { parsePythonCode } from '../parser/pythonParser.ts';
 import { parseCCode } from '../parser/cParser.ts';
+import { parseJavaCode } from '../parser/javaParser.ts';
 import { printf, CInt, CFloat, CDouble, CChar, CArray, CStructDef, createCType, getDefaultValue } from './cRuntime.ts';
 import { CMemory, CPointer } from './cMemory.ts';
+import { JAVA_BUILTINS } from './javaRuntime.ts';
 import type {
     ExecutionTrace,
     ExecutionStep,
@@ -21,7 +23,7 @@ interface InterpreterState {
     output: string[];
     stepCount: number;
     breakpoints: number[];
-    functions: Map<string, t.FunctionDeclaration>;
+    functions: Map<string, t.FunctionDeclaration | t.ClassMethod>;
     classes: Map<string, t.ClassDeclaration>;
     memory?: CMemory;
     structDefs?: Map<string, CStructDef>;
@@ -486,17 +488,32 @@ function createScope(parent: Scope | null = null): Scope {
 }
 
 function lookupVariable(scope: Scope, name: string): unknown {
-    if (scope.variables.has(name)) {
-        return scope.variables.get(name);
+    // 1. Search variable in scope chain
+    let currentScope: Scope | null = scope;
+    while (currentScope) {
+        if (currentScope.variables.has(name)) {
+            return currentScope.variables.get(name);
+        }
+        currentScope = currentScope.parent;
     }
-    if (scope.parent) {
-        return lookupVariable(scope.parent, name);
+
+    // 2. Check for 'this' properties (Java implicit handling)
+    currentScope = scope;
+    while (currentScope) {
+        if (currentScope.variables.has('this')) {
+            const thisObj = currentScope.variables.get('this');
+            if (thisObj && typeof thisObj === 'object' && name in (thisObj as any)) {
+                return (thisObj as any)[name];
+            }
+        }
+        currentScope = currentScope.parent;
     }
+
     return undefined;
 }
 
 function setVariable(scope: Scope, name: string, value: unknown): void {
-    // Check if variable exists in current or parent scope
+    // 1. Check if variable exists in current or parent scope
     let currentScope: Scope | null = scope;
     while (currentScope) {
         if (currentScope.variables.has(name)) {
@@ -505,7 +522,23 @@ function setVariable(scope: Scope, name: string, value: unknown): void {
         }
         currentScope = currentScope.parent;
     }
-    // If not found, create in current scope
+
+    // 2. Check for 'this' properties (Java implicit handling)
+    currentScope = scope;
+    while (currentScope) {
+        if (currentScope.variables.has('this')) {
+            const thisObj = currentScope.variables.get('this');
+            // Only update if property exists? Or should we create it?
+            // For Java fields, they must exist.
+            if (thisObj && typeof thisObj === 'object' && name in (thisObj as any)) {
+                (thisObj as any)[name] = value;
+                return;
+            }
+        }
+        currentScope = currentScope.parent;
+    }
+
+    // 3. If not found, create in current scope
     scope.variables.set(name, value);
 }
 
@@ -799,7 +832,7 @@ function shouldIgnoreStep(statement: t.Statement): boolean {
 
 export function executeCode(
     code: string,
-    language: 'javascript' | 'python' | 'c',
+    language: 'javascript' | 'python' | 'c' | 'java',
     breakpoints: number[] = []
 ): ExecutionTrace {
 
@@ -810,6 +843,8 @@ export function executeCode(
             ast = parsePythonCode(code);
         } else if (language === 'c') {
             ast = parseCCode(code);
+        } else if (language === 'java') {
+            ast = parseJavaCode(code);
         } else {
             ast = parser.parse(code, {
                 sourceType: 'module',
@@ -818,6 +853,7 @@ export function executeCode(
             });
         }
     } catch (error) {
+        console.error(error);
         return {
             steps: [],
             totalSteps: 0,
@@ -876,6 +912,19 @@ export function executeCode(
                 state.structDefs.set(statement.id.name, structDef);
             }
         }
+    }
+
+    // Java: Register static methods as global functions for easier access
+    if (language === 'java') {
+        state.classes.forEach(classDecl => {
+            if (t.isClassBody(classDecl.body)) {
+                classDecl.body.body.forEach(member => {
+                    if (t.isClassMethod(member) && member.static && t.isIdentifier(member.key)) {
+                        state.functions.set(member.key.name, member);
+                    }
+                });
+            }
+        });
     }
 
     // Add built-in console.log
@@ -1278,6 +1327,27 @@ export function executeCode(
         });
     }
 
+    if (language === 'java') {
+        const javaSystemOverride = {
+            out: {
+                println: (...args: any[]) => {
+                    state.output.push(args.map(String).join(' '));
+                },
+                print: (...args: any[]) => {
+                    state.output.push(args.map(String).join(' '));
+                }
+            }
+        };
+        declareVariable(state.scope, 'System', javaSystemOverride);
+
+        // Expose other Java built-ins
+        Object.entries(JAVA_BUILTINS).forEach(([name, value]) => {
+            if (name !== 'System') {
+                declareVariable(state.scope, name, value);
+            }
+        });
+    }
+
     try {
         // Execute program
         ast.program.body.forEach(statement => {
@@ -1296,6 +1366,62 @@ export function executeCode(
             }
         }
 
+        if (language === 'java') {
+            // Find class with main method
+            // public static void main(String[] args)
+            // In our AST, it is a ClassMethod with name 'main' and static=true
+
+            for (const classDecl of state.classes.values()) {
+                // Inspect body to find main
+                const body = classDecl.body;
+                if (t.isClassBody(body)) {
+                    const mainMethod = body.body.find(m =>
+                        t.isClassMethod(m) &&
+                        t.isIdentifier(m.key) &&
+                        m.key.name === 'main' &&
+                        m.static === true
+                    );
+
+                    if (mainMethod && t.isClassMethod(mainMethod)) {
+                        // Execute main method body directly
+                        // We need to pass args? For now empty.
+
+                        // Create a synthetic call frame or just evaluate body?
+                        // Evaluating body directly in global scope (or new scope)
+
+                        // Better: call it. But we don't have a direct "call" function exposed easily 
+                        // that handles function logic (params binding etc) without a call expression.
+                        // So we create a CallExpression and evaluate it? 
+                        // But CallExpression needs an object/class since it's static method.
+                        // ClassName.main()
+
+                        // Execute main method body directly
+                        const mainScope = createScope(state.scope);
+                        // Bind args if needed (none for now)
+
+                        const previousScope = state.scope;
+                        state.scope = mainScope;
+
+                        // Push stack frame for main
+                        state.callStack.push({
+                            id: `main_${Date.now()}`,
+                            functionName: 'main',
+                            lineNumber: mainMethod.loc?.start.line || 0,
+                            variables: new Map()
+                        });
+
+                        try {
+                            evaluateStatement(mainMethod.body, state, code);
+                        } finally {
+                            state.callStack.pop();
+                            state.scope = previousScope;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         return {
             steps: state.steps,
             totalSteps: state.steps.length,
@@ -1303,6 +1429,7 @@ export function executeCode(
             output: state.output,
         };
     } catch (error) {
+        console.error(error);
         return {
             steps: state.steps,
             totalSteps: state.steps.length,
@@ -2090,11 +2217,28 @@ function evaluateExpression(
                 __className: className
             };
 
+            // Initialize fields
+            classDecl.body.body.forEach(member => {
+                if (t.isClassProperty(member) && t.isIdentifier(member.key)) {
+                    let value: unknown = undefined;
+                    if (member.value) {
+                        value = evaluateExpression(member.value, state, code);
+                    } else if (member.typeAnnotation && t.isTSTypeAnnotation(member.typeAnnotation)) {
+                        // Default values based on type
+                        // Simple heuristic for now
+                        value = 0;
+                    }
+                    instance[member.key.name] = value;
+                }
+            });
+
             // Find constructor
             let ctorMethod: t.ClassMethod | undefined;
             classDecl.body.body.forEach(member => {
-                if (t.isClassMethod(member) && t.isIdentifier(member.key) && member.key.name === 'constructor') {
-                    ctorMethod = member;
+                if (t.isClassMethod(member) && t.isIdentifier(member.key)) {
+                    if (member.key.name === 'constructor' || member.key.name === className) {
+                        ctorMethod = member;
+                    }
                 }
             });
 
@@ -2124,6 +2268,9 @@ function evaluateExpression(
 
                 const previousScope = state.scope;
                 state.scope = funcScope;
+
+                // Visual Step: Highlight the constructor definition line (Entry)
+                addStep(state, ctorMethod);
 
                 // Execute constructor body
                 if (ctorMethod.body) {
@@ -2460,10 +2607,20 @@ function evaluateExpression(
                     // Find method
                     let method: t.ClassMethod | undefined;
                     classDecl.body.body.forEach(member => {
-                        if (t.isClassMethod(member) && t.isIdentifier(member.key) && member.key.name === prop) {
-                            method = member;
+                        if (t.isClassMethod(member) && t.isIdentifier(member.key)) {
+                            if (member.key.name === prop) {
+                                method = member;
+                            }
                         }
                     });
+
+                    if (!method) {
+                        // Fallback or error?
+                        // For now silently fail or undefined?
+                        // But test expects execution.
+                        // Throwing usage error for debugging was useful.
+                        // Let's keep it clean or minimal.
+                    }
 
                     if (method) {
                         // Use collectArguments helper (supports spread)
@@ -2494,6 +2651,9 @@ function evaluateExpression(
 
                         const previousScope = state.scope;
                         state.scope = funcScope;
+
+                        // Visual Step: Highlight the method definition line (Entry)
+                        addStep(state, method);
 
                         let returnValue: unknown = undefined;
                         if (method.body) {

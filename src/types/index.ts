@@ -109,7 +109,7 @@ export interface Breakpoint {
 
 export interface EditorState {
     code: string;
-    language: 'javascript' | 'python' | 'c';
+    language: 'javascript' | 'python' | 'c' | 'java';
     breakpoints: Breakpoint[];
     currentLine: number | null;
 }
@@ -128,7 +128,7 @@ export interface PlaybackSettings {
 export interface CodeFlowState {
     // Editor
     code: string;
-    language: 'javascript' | 'python' | 'c';
+    language: 'javascript' | 'python' | 'c' | 'java';
     breakpoints: Set<number>;
 
     // Parsing
@@ -143,7 +143,7 @@ export interface CodeFlowState {
 
     // Actions
     setCode: (code: string) => void;
-    setLanguage: (lang: 'javascript' | 'python' | 'c') => void;
+    setLanguage: (lang: 'javascript' | 'python' | 'c' | 'java') => void;
     toggleBreakpoint: (line: number) => void;
 
     visualize: () => void;

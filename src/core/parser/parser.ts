@@ -2,6 +2,7 @@ import * as parser from '@babel/parser';
 import * as t from '@babel/types';
 import { parsePythonCode } from './pythonParser.ts';
 import { parseCCode } from './cParser.ts';
+import { parseJavaCode } from './javaParser.ts';
 import type { FlowNode, FlowEdge, FlowGraph, FlowNodeType } from '../../types';
 
 let nodeIdCounter = 0;
@@ -173,13 +174,17 @@ function getCodeForNode(node: t.Node, code: string): string {
     return '';
 }
 
-export function parseCode(code: string, language: 'javascript' | 'python' | 'c'): t.File {
+export function parseCode(code: string, language: 'javascript' | 'python' | 'c' | 'java'): t.File {
     if (language === 'python') {
         return parsePythonCode(code);
     }
 
     if (language === 'c') {
         return parseCCode(code);
+    }
+
+    if (language === 'java') {
+        return parseJavaCode(code);
     }
 
     return parser.parse(code, {
@@ -189,7 +194,7 @@ export function parseCode(code: string, language: 'javascript' | 'python' | 'c')
     });
 }
 
-export function generateFlowGraph(ast: t.File, code: string, language: 'javascript' | 'python' | 'c' = 'javascript'): FlowGraph {
+export function generateFlowGraph(ast: t.File, code: string, language: 'javascript' | 'python' | 'c' | 'java' = 'javascript'): FlowGraph {
     nodeIdCounter = 0;
     const nodes: FlowNode[] = [];
     const edges: FlowEdge[] = [];
