@@ -42,14 +42,15 @@
 }
 
 .navbar-title {
+    font-family: var(--font-heading);
     font-size: 1.25rem;
     font-weight: 700;
-    color: var(--color-text-primary);
+    color: #fff;
     letter-spacing: -0.02em;
 }
 
 .navbar-title-accent {
-    color: var(--color-accent-blue);
+    color: #58a6ff;
 }
 
 .navbar-links {

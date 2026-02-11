@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { LandingNavbar } from './LandingNavbar';
+import { FlowFieldBackground } from './FlowFieldBackground';
 import './LandingPage.css';
 
 export function LandingPage() {
@@ -8,6 +9,7 @@ export function LandingPage() {
 
     return (
         <div className="landing-page">
+            <FlowFieldBackground />
             <LandingNavbar />
             <div className="landing-content">
                 <motion.div
@@ -16,10 +18,15 @@ export function LandingPage() {
                     transition={{ duration: 0.8 }}
                     className="hero-section"
                 >
+                    <div className="status-badge">
+                        <span className="status-dot"></span>
+                        BETA | DEMO STATUS
+                    </div>
+
                     <motion.div
                         className="logo-container"
                         animate={{ rotate: 360 }}
-                        transition={{ duration: 20, repeat: Infinity, ease: "linear" }}
+                        transition={{ duration: 30, repeat: Infinity, ease: "linear" }}
                     >
                         <span className="hero-icon">🌊</span>
                     </motion.div>
@@ -43,28 +50,20 @@ export function LandingPage() {
                         Get Started
                         <span className="arrow">→</span>
                     </motion.button>
-
-                    <motion.div
-                        className="scroll-indicator"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1, y: [0, 10, 0] }}
-                        transition={{
-                            opacity: { delay: 1, duration: 1 },
-                            y: { duration: 1.5, repeat: Infinity, ease: "easeInOut" }
-                        }}
-                        onClick={() => {
-                            const featuresSection = document.getElementById('features');
-                            featuresSection?.scrollIntoView({ behavior: 'smooth' });
-                        }}
-                    >
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M7 13l5 5 5-5M7 6l5 5 5-5" />
-                        </svg>
-                    </motion.div>
                 </motion.div>
             </div>
+
             <div id="features"></div>
             <div className="features-section">
+                <motion.h2
+                    className="section-title"
+                    initial={{ opacity: 0, y: 20 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true }}
+                    transition={{ duration: 0.6 }}
+                >
+                    Experience the <span className="hero-accent">Flow</span>
+                </motion.h2>
                 <div className="features-container">
                     <FeatureRow
                         title="Multi-Language Editor"
@@ -93,12 +92,66 @@ export function LandingPage() {
                 </div>
             </div>
 
+            <section id="help-us" className="bento-section">
+                <h2 className="bento-title">Help Us Build the Future</h2>
+                <div className="bento-grid">
+                    <motion.div
+                        className="bento-card large"
+                        initial={{ opacity: 0, x: -20 }}
+                        whileInView={{ opacity: 1, x: 0 }}
+                        viewport={{ once: true }}
+                    >
+                        <div>
+                            <div className="card-icon">🏗️</div>
+                            <h4>Active Development</h4>
+                            <p>
+                                CodeFlow is currently in an early demo phase. Our custom engine for JavaScript, TypeScript, Python, and C is being refined daily. Some complex library functions might still be experimental—we appreciate your patience as we scale.
+                            </p>
+                        </div>
+                    </motion.div>
+
+                    <motion.div
+                        className="bento-card small"
+                        initial={{ opacity: 0, x: 20 }}
+                        whileInView={{ opacity: 1, x: 0 }}
+                        viewport={{ once: true }}
+                    >
+                        <div>
+                            <div className="card-icon">💬</div>
+                            <h4>Community First</h4>
+                            <p>
+                                Found a bug? Have a feature request for the visualizer? We're listening.
+                            </p>
+                            <a
+                                href="https://github.com/Shabari-K-S/codeflow-feedback/issues"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="github-cta"
+                            >
+                                Report an Issue
+                            </a>
+                        </div>
+                    </motion.div>
+                </div>
+            </section>
+
             <footer className="landing-footer">
                 <div className="footer-content">
                     <h2 className="footer-brand">CodeFlow</h2>
                     <div className="footer-bottom">
                         <div className="footer-signature">
-                            Created by <a href="https://github.com/Shabari-K-S" target="_blank" rel="noopener noreferrer">Shabari K S</a>
+                            <p>
+                                Created by{' '}
+                                <a
+                                    href="https://github.com/Shabari-K-S"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="bold"
+                                    style={{ textDecoration: 'none', fontWeight: 600 }}
+                                >
+                                    Shabari K S
+                                </a>
+                            </p>
                         </div>
                     </div>
                 </div>

@@ -53,7 +53,16 @@ export function LandingNavbar() {
                     >
                         Features
                     </a>
-                    <a href="https://github.com/Shabari-K-S/codeflow" target="_blank" rel="noopener noreferrer" className="navbar-link">GitHub</a>
+                    <a
+                        href="#help-us"
+                        className="navbar-link"
+                        onClick={(e) => {
+                            e.preventDefault();
+                            document.querySelector('#help-us')?.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                    >
+                        Help Us
+                    </a>
                 </div>
 
                 <div className="navbar-actions">
