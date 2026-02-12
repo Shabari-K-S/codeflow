@@ -324,7 +324,7 @@ export function FlowChart() {
                             const sourceLayout = { ...sourceInfo.node, x: sourceInfo.x, y: sourceInfo.y };
                             const targetLayout = { ...targetInfo.node, x: targetInfo.x, y: targetInfo.y };
 
-                            const path = generateEdgePath(sourceLayout, targetLayout, edge.type);
+                            const path = generateEdgePath(sourceLayout, targetLayout);
 
                             // Style for Global Edges (usually Calls)
                             const isCall = edge.type === 'call';
@@ -468,7 +468,6 @@ export function FlowChart() {
                                         const path = generateEdgePath(
                                             source,
                                             target,
-                                            edge.type,
                                             edgePoints // NEW: Pass points
                                         );
                                         const isActive = source.lineNumber === currentLine || target.lineNumber === currentLine;

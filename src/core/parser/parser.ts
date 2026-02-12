@@ -11,7 +11,7 @@ function generateNodeId(): string {
     return `node_${++nodeIdCounter}`;
 }
 
-function getNodeLabel(node: t.Node, language: string = 'javascript'): string {
+function getNodeLabel(node: t.Node, language: string = 'javascript', code: string = ''): string {
     if (t.isVariableDeclaration(node)) {
         const declarations = node.declarations
             .map(d => {
@@ -27,10 +27,16 @@ function getNodeLabel(node: t.Node, language: string = 'javascript'): string {
     }
 
     if (t.isIfStatement(node)) {
-        return language === 'python' ? 'if condition' : 'if (condition)';
+        const condition = getCodeForNode(node.test, code);
+        return language === 'python' ? `if ${condition}` : `if (${condition})`;
     }
 
     if (t.isForStatement(node) || t.isWhileStatement(node) || t.isDoWhileStatement(node)) {
+        // While loops (and do-while) have a test condition we can show
+        if (t.isWhileStatement(node)) {
+            const condition = getCodeForNode(node.test, code);
+            return language === 'python' ? `while ${condition}` : `while (${condition})`;
+        }
         return 'loop';
     }
 
@@ -47,6 +53,11 @@ function getNodeLabel(node: t.Node, language: string = 'javascript'): string {
     }
 
     if (t.isReturnStatement(node)) {
+        if (node.argument) {
+            const arg = getCodeForNode(node.argument, code);
+            // Truncate if too long
+            return `return ${arg.length > 20 ? arg.slice(0, 18) + '..' : arg}`;
+        }
         return 'return';
     }
 
@@ -109,12 +120,16 @@ function getNodeLabel(node: t.Node, language: string = 'javascript'): string {
                 return `${obj}.${prop}()`;
             }
             if (t.isIdentifier(expr.callee)) {
-                return `${expr.callee.name}()`;
+                const args = expr.arguments.map(arg => getCodeForNode(arg as t.Node, code));
+                const argStr = args.join(', ');
+                return `${expr.callee.name}(${argStr.length > 20 ? '...' : argStr})`;
             }
         }
         if (t.isAssignmentExpression(expr)) {
-            const left = t.isIdentifier(expr.left) ? expr.left.name : 'var';
-            return `${left} ${expr.operator} ...`;
+            const left = getCodeForNode(expr.left as t.Node, code);
+            const right = getCodeForNode(expr.right as t.Node, code);
+            const label = `${left} ${expr.operator} ${right}`;
+            return label.length > 30 ? `${left} ${expr.operator} ...` : label;
         }
         if (t.isUpdateExpression(expr)) {
             const arg = t.isIdentifier(expr.argument) ? expr.argument.name : 'var';
@@ -606,7 +621,7 @@ function processStatement(
     const node: FlowNode = {
         id: generateNodeId(),
         type: getNodeType(statement),
-        label: getNodeLabel(statement, language),
+        label: getNodeLabel(statement, language, code),
         code: getCodeForNode(statement, code),
         lineNumber: statement.loc?.start.line || 0,
 
@@ -624,24 +639,6 @@ function processStatement(
         });
     }
 
-    // Check for function calls to add edges (including recursive calls)
-    const calledFunctions = findCalledFunctions(statement, variableTypeMap);
-    calledFunctions.forEach(targetName => {
-        const funcNode = functionMap.get(targetName);
-        if (funcNode) {
-            // Check if this is a recursive call (calling itself from within)
-            const isRecursive = node.lineNumber >= (funcNode.lineNumber || 0) &&
-                node.lineNumber <= (funcNode.endLineNumber || 0);
-
-            edges.push({
-                id: `edge_call_${node.id}_${funcNode.id}`,
-                source: node.id,
-                target: funcNode.id,
-                type: isRecursive ? 'recursive' : 'call',
-                label: isRecursive ? 'recurse' : 'calls'
-            });
-        }
-    });
 
     // Handle if statements
     if (t.isIfStatement(statement)) {
@@ -654,51 +651,6 @@ function processStatement(
     }
 
     return node;
-}
-
-function findCalledFunctions(node: t.Node, variableTypeMap: Map<string, string>): string[] {
-    const called: string[] = [];
-
-    // Simple traversal helper
-    function traverse(n: t.Node) {
-        if (!n) return;
-
-        if (t.isCallExpression(n) || t.isNewExpression(n)) {
-            if (t.isIdentifier(n.callee)) {
-                // simpleFunc() or new Class()
-                called.push(n.callee.name);
-            } else if (t.isMemberExpression(n.callee)) {
-                // obj.method()
-                if (t.isIdentifier(n.callee.object) && t.isIdentifier(n.callee.property)) {
-                    const objName = n.callee.object.name;
-                    const methodName = n.callee.property.name;
-                    const className = variableTypeMap.get(objName);
-                    if (className) {
-                        called.push(`${className}.${methodName}`);
-                    } else {
-                        // Fallback: maybe just method name if collisions were allowed?
-                        // For now strict class matching as per plan.
-                        // But wait, if we call "console.log", we don't want to track it unless mapped.
-                    }
-                }
-            }
-        }
-
-        // Recurse into children
-        // Babel types don't have a generic 'children' property, need to check keys
-        // Being lazy/pragmatic: check common containers
-        if (t.isExpressionStatement(n)) traverse(n.expression);
-        if (t.isVariableDeclaration(n)) n.declarations.forEach(d => { traverse(d.init as t.Node); });
-        // Arguments of calls
-        if ((t.isCallExpression(n) || t.isNewExpression(n)) && n.arguments) {
-            n.arguments.forEach(arg => traverse(arg as t.Node));
-        }
-        if (t.isAssignmentExpression(n)) { traverse(n.right); }
-        // ... add more if needed
-    }
-
-    traverse(node);
-    return called;
 }
 
 // Helper function to check if a branch terminates (returns, throws, etc.)

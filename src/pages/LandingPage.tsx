@@ -18,9 +18,9 @@ export function LandingPage() {
                     transition={{ duration: 0.8 }}
                     className="hero-section"
                 >
-                    <div className="status-badge">
+                    <div className="status-badge-beta">
                         <span className="status-dot"></span>
-                        BETA | DEMO STATUS
+                        BETA RELEASE FREE
                     </div>
 
                     <motion.div

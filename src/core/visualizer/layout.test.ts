@@ -119,28 +119,15 @@ describe('Visualizer Layout', () => {
         it('should use provided edge points (Dagre) if available', () => {
             // Mock points from Dagre
             const points = [{ x: 100, y: 100 }, { x: 200, y: 200 }, { x: 300, y: 300 }];
-            const path = generateEdgePath(nodeA, nodeB, 'normal', points);
+            const path = generateEdgePath(nodeA, nodeB, points);
 
             // Should construct path from points
             expect(path).toBe('M 100 100 L 200 200 L 300 300');
         });
 
-        it('should generate Cubic Bezier curve for CALL edges', () => {
-            // A(100,100) -> B(300,300)
-            const path = generateEdgePath(nodeA, nodeB, 'call');
-
-            // Should contain Bezier command 'C'
-            expect(path).toContain('C');
-            // Starts at source bottom (100, 120)
-            expect(path).toContain('M 100 120');
-            // Ends at target top (300, 280)
-            // The format is C cp1x cp1y, cp2x cp2y, endx endy
-            expect(path).toContain(', 300 280');
-        });
-
-        it('should fallback to Z-shape if no points and not call', () => {
+        it('should generate Z-shape (Quadratic Bezier) for edges', () => {
             // Standard behavior
-            const path = generateEdgePath(nodeA, nodeB, 'normal');
+            const path = generateEdgePath(nodeA, nodeB);
             expect(path).toContain('Q'); // Quadratic curves for rounded corners
             expect(path).not.toContain('C'); // No Cubic Bezier
         });

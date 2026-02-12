@@ -362,7 +362,6 @@ function determineTitle(nodes: FlowNode[]): string {
 export function generateEdgePath(
     source: LayoutNode,
     target: LayoutNode,
-    edgeType: string = 'normal',
     edgePoints?: { x: number, y: number }[] // NEW: Optional points from Dagre
 ): string {
 
@@ -396,29 +395,11 @@ export function generateEdgePath(
 
     // --- CASE 1: CALL EDGES (Smooth Bezier) ---
     // User requested "professional" curve for long jumps
-    const isCall = edgeType === 'call';
-    if (isCall) {
-        const sourceBottom = { x: source.x, y: source.y + source.height / 2 };
-        const targetTop = { x: target.x, y: target.y - target.height / 2 };
-
-        const dy = targetTop.y - sourceBottom.y;
+    // const isCall = edgeType === 'call'; // Removed
+    // const isRecursive = edgeType === 'recursive';
 
 
-        // Control Points for Cubic Bezier
-        // Curve out downwards, then curve in downwards
-        // Handles both forward and backward calls gracefully
 
-        const controlYOffset = Math.max(Math.abs(dy) * 0.5, 100);
-
-        const cp1 = { x: sourceBottom.x, y: sourceBottom.y + controlYOffset };
-        const cp2 = { x: targetTop.x, y: targetTop.y - controlYOffset };
-
-        // If backward call (target above), push controls further out to loop around?
-        // Or just S-curve.
-
-        return `M ${sourceBottom.x} ${sourceBottom.y} 
-                C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${targetTop.x} ${targetTop.y}`;
-    }
 
     // --- FALLBACK: Standard / Manual Routing ---
     // (Used if no points provided, e.g. cross-component edges without points)
