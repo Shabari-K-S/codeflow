@@ -1,12 +1,12 @@
 import { useMemo, useRef, useEffect, useState } from 'react';
 import * as d3 from 'd3';
 import { motion, AnimatePresence } from 'framer-motion';
+import { toPng } from 'html-to-image';
+import { Download } from 'lucide-react';
 import { useStore } from '../../stores/store';
 
 import './FlowChart.css';
 import { identifyComponents, generateEdgePath } from '../../core/visualizer/layout';
-
-
 
 const NODE_COLORS: Record<string, string> = {
     start: '#4ade80',  // Neon Green
@@ -62,15 +62,10 @@ export function FlowChart() {
     }, [flowGraph]);
 
     // Initialize and Update positions when components change
-    // We intentionally overwrite positions on component update to reflect layout algorithm changes.
-    // Dragging state is preserved via `positions` only while components remain same reference,
-    // but here we want new layout to take precedence if the graph structure/layout changes.
     useEffect(() => {
         setPositions(prev => {
             const newPositions = { ...prev };
             components.forEach(comp => {
-                // Always update position to match the layout engine's latest calculation
-                // This ensures that when we switch layouts (e.g. to vertical stack), the UI updates.
                 newPositions[comp.id] = { x: comp.x, y: comp.y };
             });
             return newPositions;
@@ -101,12 +96,10 @@ export function FlowChart() {
 
         // Initial centering logic
         if (components.length > 0) {
-            // Calculate total bounding box
             const padding = 80;
             let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 
             components.forEach(comp => {
-                // Use current stored position or initial position
                 const pos = positions[comp.id] || { x: comp.x, y: comp.y };
                 minX = Math.min(minX, pos.x - comp.width / 2);
                 maxX = Math.max(maxX, pos.x + comp.width / 2);
@@ -174,6 +167,27 @@ export function FlowChart() {
 
     }, [components, positions]);
 
+    const handleExport = async () => {
+        if (!svgRef.current) return;
+
+        try {
+            const dataUrl = await toPng(svgRef.current as unknown as HTMLElement, {
+                backgroundColor: '#0f172a',
+                fontEmbedCSS: '', // Prevention for cross-origin font errors
+                style: {
+                    transform: 'scale(1)',
+                }
+            });
+
+            const link = document.createElement('a');
+            link.download = `codeflow-diagram-${Date.now()}.png`;
+            link.href = dataUrl;
+            link.click();
+        } catch (err) {
+            console.error('Failed to export flowchart:', err);
+        }
+    };
+
     if (!flowGraph) {
         return (
             <div className="flowchart flowchart--empty">
@@ -198,9 +212,19 @@ export function FlowChart() {
                 <span className="flowchart__stats">
                     {flowGraph.nodes.length} nodes • {flowGraph.edges.length} edges
                 </span>
-                <span className="flowchart__hint">
-                    Drag components to rearrange
-                </span>
+                <div className="flowchart__actions">
+                    <button
+                        className="flowchart__btn"
+                        onClick={handleExport}
+                        title="Export as PNG"
+                    >
+                        <Download size={14} />
+                        <span>Export</span>
+                    </button>
+                    <span className="flowchart__hint">
+                        Drag components to rearrange
+                    </span>
+                </div>
             </div>
 
             <svg
@@ -209,15 +233,12 @@ export function FlowChart() {
                 style={{ width: '100%', height: '100%' }}
             >
                 <defs>
-                    {/* Standard Markers */}
                     <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
                         <path d="M0,0 L0,6 L9,3 z" fill="#475569" />
                     </marker>
                     <marker id="arrow-active" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
                         <path d="M0,0 L0,6 L9,3 z" fill="#38bdf8" />
                     </marker>
-
-                    {/* Condition Markers */}
                     <marker id="arrow-true" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
                         <path d="M0,0 L0,6 L9,3 z" fill="#4ade80" />
                     </marker>
@@ -247,15 +268,11 @@ export function FlowChart() {
                 <rect x="-50000" y="-50000" width="100000" height="100000" fill="url(#grid)" />
 
                 <g ref={zoomGroupRef}>
-
-                    {/* GLOBAL EDGES (Cross-component connections) */}
                     {flowGraph && (() => {
-                        // 1. Identify Global Edges
                         const localEdgeIds = new Set<string>();
                         components.forEach(c => c.edges.forEach(e => localEdgeIds.add(e.id)));
                         const globalEdges = flowGraph.edges.filter(e => !localEdgeIds.has(e.id));
 
-                        // 2. Helper to find node absolute position
                         const getNodeAbsPos = (nodeId: string) => {
                             for (const comp of components) {
                                 const node = comp.nodes.find(n => n.id === nodeId);
@@ -274,13 +291,10 @@ export function FlowChart() {
                             return null;
                         };
 
-                        // 3. Helper to find function ENTRY node for call edges
-                        // This ensures call arrows connect to the top function node, not arbitrary internal node
                         const getFunctionEntryNode = (nodeId: string) => {
                             for (const comp of components) {
                                 const hasNode = comp.nodes.find(n => n.id === nodeId);
                                 if (hasNode) {
-                                    // Find function entry: type='function' or topmost node
                                     const funcEntry = comp.nodes.find(n => n.type === 'function');
                                     if (funcEntry) {
                                         const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
@@ -293,7 +307,6 @@ export function FlowChart() {
                                             comp
                                         };
                                     }
-                                    // Fallback: topmost node in component
                                     const topmostNode = comp.nodes.reduce((top, n) =>
                                         n.y < top.y ? n : top, comp.nodes[0]);
                                     const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
@@ -312,53 +325,37 @@ export function FlowChart() {
 
                         return globalEdges.map((edge) => {
                             const sourceInfo = getNodeAbsPos(edge.source);
-                            // For call edges, target the function entry node for cleaner connection
                             const targetInfo = edge.type === 'call'
                                 ? getFunctionEntryNode(edge.target)
                                 : getNodeAbsPos(edge.target);
 
                             if (!sourceInfo || !targetInfo) return null;
 
-                            // Create wrapper objects that mimic Node layout for generateEdgePath
-                            // ensuring we pass the absolute coordinates
                             const sourceLayout = { ...sourceInfo.node, x: sourceInfo.x, y: sourceInfo.y };
                             const targetLayout = { ...targetInfo.node, x: targetInfo.x, y: targetInfo.y };
 
                             const path = generateEdgePath(sourceLayout, targetLayout);
 
-                            // Style for Global Edges (usually Calls)
                             const isCall = edge.type === 'call';
                             const strokeColor = isCall ? '#c084fc' : '#94a3b8';
                             const markerEnd = isCall ? 'url(#arrow-call)' : 'url(#arrow)';
                             const strokeDash = isCall ? '6 4' : '4 4';
 
-                            // Label Position - Place on the ACTUAL path, not geometric center
-                            // For calls, path goes: source.bottom -> down -> horizontal -> down -> target.top
-                            // Put label on the horizontal segment
                             let labelX: number;
                             let labelY: number;
 
                             if (isCall) {
-                                // Horizontal segment is between source and target X
-                                // Y is at the level where the path goes horizontal (just below source exit)
                                 const sourceBottom = sourceLayout.y + sourceLayout.height / 2;
-                                labelX = sourceLayout.x + 40; // Slightly right of source for better visibility
-                                labelY = sourceBottom + 30; // Just below source exit point
+                                labelX = sourceLayout.x + 40;
+                                labelY = sourceBottom + 30;
                             } else {
-                                // Default: midpoint
                                 labelX = (sourceLayout.x + targetLayout.x) / 2;
                                 labelY = (sourceLayout.y + targetLayout.y) / 2;
                             }
 
                             return (
                                 <g key={edge.id} className="global-edge">
-                                    <path
-                                        d={path}
-                                        fill="none"
-                                        stroke="#0f172a"
-                                        strokeWidth={6}
-                                        opacity={0.8}
-                                    />
+                                    <path d={path} fill="none" stroke="#0f172a" strokeWidth={6} opacity={0.8} />
                                     <motion.path
                                         d={path}
                                         fill="none"
@@ -373,25 +370,8 @@ export function FlowChart() {
                                     />
                                     {edge.label && (
                                         <g transform={`translate(${labelX}, ${labelY})`}>
-                                            <rect
-                                                x="-24"
-                                                y="-10"
-                                                width="48"
-                                                height="20"
-                                                rx="6"
-                                                fill="#1e293b"
-                                                stroke={strokeColor}
-                                                strokeWidth="1"
-                                                filter="url(#neon-glow)"
-                                            />
-                                            <text
-                                                textAnchor="middle"
-                                                dominantBaseline="middle"
-                                                fill={strokeColor}
-                                                fontSize="10"
-                                                fontWeight="600"
-                                                fontFamily="'JetBrains Mono', monospace"
-                                            >
+                                            <rect x="-24" y="-10" width="48" height="20" rx="6" fill="#1e293b" stroke={strokeColor} strokeWidth="1" filter="url(#neon-glow)" />
+                                            <text textAnchor="middle" dominantBaseline="middle" fill={strokeColor} fontSize="10" fontWeight="600" fontFamily="'JetBrains Mono', monospace">
                                                 {edge.label}
                                             </text>
                                         </g>
@@ -404,8 +384,6 @@ export function FlowChart() {
                     {components.map(comp => {
                         const pos = positions[comp.id] || { x: comp.x, y: comp.y };
                         const isSelected = selectedComponentId === comp.id;
-
-                        // Calculate bounding box for dashed border
                         const padding = 40;
                         const boxWidth = comp.width + padding * 2;
                         const boxHeight = comp.height + padding * 2;
@@ -422,7 +400,6 @@ export function FlowChart() {
                                     setSelectedComponentId(comp.id);
                                 }}
                             >
-                                {/* Component Boundary (Dashed Neon Box) */}
                                 <rect
                                     x={-boxWidth / 2}
                                     y={-boxHeight / 2}
@@ -436,21 +413,9 @@ export function FlowChart() {
                                     opacity="0.8"
                                 />
                                 {isSelected && (
-                                    <rect
-                                        x={-boxWidth / 2}
-                                        y={-boxHeight / 2}
-                                        width={boxWidth}
-                                        height={boxHeight}
-                                        fill="none"
-                                        stroke="#38bdf8"
-                                        strokeWidth="1"
-                                        strokeOpacity="0.3"
-                                        rx="12"
-                                        filter="url(#neon-glow)"
-                                    />
+                                    <rect x={-boxWidth / 2} y={-boxHeight / 2} width={boxWidth} height={boxHeight} fill="none" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.3" rx="12" filter="url(#neon-glow)" />
                                 )}
 
-                                {/* Edges */}
                                 <g className="edges">
                                     {comp.edges.map((edge) => {
                                         const source = comp.nodes.find(n => n.id === edge.source);
@@ -460,94 +425,63 @@ export function FlowChart() {
 
                                         const isLoopBack = edge.type === 'loop-back';
                                         const isRecursive = edge.type === 'recursive';
+                                        const edgePoints = (edge as any).points;
 
-                                        // Pass index for dynamic call routing offset
-                                        // Pass edge points from Dagre layout (if available) for natural routing
-                                        const edgePoints = (edge as any).points; // Layout engine attached points
-
-                                        const path = generateEdgePath(
-                                            source,
-                                            target,
-                                            edgePoints // NEW: Pass points
-                                        );
+                                        const path = generateEdgePath(source, target, edgePoints);
                                         const isActive = source.lineNumber === currentLine || target.lineNumber === currentLine;
 
-                                        // Default styles
                                         let strokeColor = '#475569';
                                         let markerEnd = 'url(#arrow)';
                                         let strokeDash = '4 4';
 
-                                        // Conditional styles based on edge type
                                         if (isActive) {
-                                            strokeColor = '#38bdf8'; // Active Neon Blue
+                                            strokeColor = '#38bdf8';
                                             markerEnd = 'url(#arrow-active)';
                                         } else if (edge.type === 'true') {
-                                            strokeColor = '#4ade80'; // Neon Green
+                                            strokeColor = '#4ade80';
                                             markerEnd = 'url(#arrow-true)';
                                         } else if (edge.type === 'false') {
-                                            strokeColor = '#f87171'; // Neon Red
+                                            strokeColor = '#f87171';
                                             markerEnd = 'url(#arrow-false)';
                                         } else if (edge.type === 'recursive') {
-                                            strokeColor = '#fb923c'; // Neon Orange
+                                            strokeColor = '#fb923c';
                                             markerEnd = 'url(#arrow-recursive)';
                                         } else if (edge.type === 'call') {
-                                            strokeColor = '#c084fc'; // Neon Purple
+                                            strokeColor = '#c084fc';
                                             markerEnd = 'url(#arrow-call)';
                                             strokeDash = '6 4';
                                         }
 
-                                        // Refined Label Positioning (Geometry-Aware)
                                         let labelX = (source.x + target.x) / 2;
                                         let labelY = (source.y + target.y) / 2;
-
                                         const isVertical = Math.abs(source.x - target.x) < 20;
 
                                         if (edge.type === 'true') {
-                                            // True Branch
                                             if (isVertical) {
-                                                // Vertical Flow (e.g. Function Body or straight through)
-                                                // Place label slightly below source to signify start of block
                                                 labelX = source.x + 20;
                                                 labelY = source.y + source.height / 2 + 30;
                                             } else {
-                                                // Branching Left
-                                                // Path goes Left then Down.
-                                                // Push further left to avoid overlap
                                                 labelX = source.x - source.width / 2 - 40;
                                                 labelY = source.y - 5;
                                             }
                                         } else if (edge.type === 'false') {
-                                            // False Branch
                                             if (isVertical) {
-                                                // Vertical Flow (unlikely for False, but possible)
                                                 labelX = source.x + 20;
                                                 labelY = source.y + source.height / 2 + 30;
                                             } else {
-                                                // Branching Right
-                                                // Push further right to avoid overlap
                                                 labelX = source.x + source.width / 2 + 40;
                                                 labelY = source.y - 5;
                                             }
                                         } else if (isLoopBack || isRecursive) {
-                                            // On the vertical return segment (far right)
                                             labelX = (comp.width / 2) + 50;
-                                            // Y is midpoint of loop height
                                             labelY = (source.y + target.y) / 2;
                                         } else {
-                                            // Normal
                                             labelX = (source.x + target.x) / 2 + 10;
                                         }
 
                                         return (
                                             <g key={edge.id}>
-                                                {/* Background path for hit detection/visibility */}
-                                                <path
-                                                    d={path}
-                                                    fill="none"
-                                                    stroke="#0f172a"
-                                                    strokeWidth={6}
-                                                    opacity={0.8}
-                                                />
+                                                <path d={path} fill="none" stroke="#0f172a" strokeWidth={6} opacity={0.8} />
                                                 <motion.path
                                                     d={path}
                                                     fill="none"
@@ -562,25 +496,8 @@ export function FlowChart() {
                                                 />
                                                 {edge.label && (
                                                     <g transform={`translate(${labelX}, ${labelY})`}>
-                                                        <rect
-                                                            x="-24"
-                                                            y="-10"
-                                                            width="48"
-                                                            height="20"
-                                                            rx="6"
-                                                            fill="#1e293b"
-                                                            stroke={strokeColor}
-                                                            strokeWidth="1"
-                                                            filter="url(#neon-glow)"
-                                                        />
-                                                        <text
-                                                            textAnchor="middle"
-                                                            dominantBaseline="middle"
-                                                            fill={strokeColor}
-                                                            fontSize="10"
-                                                            fontWeight="600"
-                                                            fontFamily="'JetBrains Mono', monospace"
-                                                        >
+                                                        <rect x="-24" y="-10" width="48" height="20" rx="6" fill="#1e293b" stroke={strokeColor} strokeWidth="1" filter="url(#neon-glow)" />
+                                                        <text textAnchor="middle" dominantBaseline="middle" fill={strokeColor} fontSize="10" fontWeight="600" fontFamily="'JetBrains Mono', monospace">
                                                             {edge.label}
                                                         </text>
                                                     </g>
@@ -590,7 +507,6 @@ export function FlowChart() {
                                     })}
                                 </g>
 
-                                {/* Nodes (Metoro Cards) */}
                                 <g className="nodes">
                                     <AnimatePresence>
                                         {comp.nodes.map((node) => {
@@ -608,75 +524,34 @@ export function FlowChart() {
                                                     exit={{ opacity: 0, scale: 0.9 }}
                                                     transition={{ duration: 0.3 }}
                                                 >
-                                                    {/* Card Body */}
                                                     <rect
                                                         x={node.x - node.width / 2}
                                                         y={node.y - node.height / 2}
                                                         width={node.width}
                                                         height={node.height}
                                                         rx="6"
-                                                        fill="#1e293b" // Dark Slate
+                                                        fill="#1e293b"
                                                         stroke={isActive ? color : '#334155'}
                                                         strokeWidth={isActive ? 2 : 1}
                                                         filter={isActive ? 'url(#neon-glow)' : undefined}
                                                     />
-
-                                                    {/* Accent Bar (Left side) */}
                                                     <path
-                                                        d={`M ${node.x - node.width / 2} ${node.y - node.height / 2 + 6} 
-                                                           L ${node.x - node.width / 2} ${node.y + node.height / 2 - 6}`}
+                                                        d={`M ${node.x - node.width / 2} ${node.y - node.height / 2 + 6} L ${node.x - node.width / 2} ${node.y + node.height / 2 - 6}`}
                                                         stroke={color}
                                                         strokeWidth="3"
                                                         strokeLinecap="round"
                                                         transform="translate(4, 0)"
                                                     />
-
-                                                    {/* Icon */}
-                                                    <text
-                                                        x={node.x - node.width / 2 + 20}
-                                                        y={node.y + 1}
-                                                        textAnchor="middle"
-                                                        dominantBaseline="middle"
-                                                        fill={color}
-                                                        fontSize="12"
-                                                        fontWeight="bold"
-                                                    >
+                                                    <text x={node.x - node.width / 2 + 20} y={node.y + 1} textAnchor="middle" dominantBaseline="middle" fill={color} fontSize="12" fontWeight="bold">
                                                         {icon}
                                                     </text>
-
-                                                    {/* Label */}
-                                                    <text
-                                                        x={node.x + 10}
-                                                        y={node.y}
-                                                        textAnchor="middle"
-                                                        dominantBaseline="middle"
-                                                        fill="#f1f5f9"
-                                                        fontSize="11"
-                                                        fontFamily="'JetBrains Mono', monospace"
-                                                        fontWeight="500"
-                                                    >
+                                                    <text x={node.x + 10} y={node.y} textAnchor="middle" dominantBaseline="middle" fill="#f1f5f9" fontSize="11" fontFamily="'JetBrains Mono', monospace" fontWeight="500">
                                                         {node.label.length > 18 ? node.label.slice(0, 16) + '..' : node.label}
                                                     </text>
-
-                                                    {/* Line Number Badge (Right corner) */}
                                                     {node.lineNumber > 0 && (
                                                         <g>
-                                                            <circle
-                                                                cx={node.x + node.width / 2 - 10}
-                                                                cy={node.y - node.height / 2 + 10}
-                                                                r="8"
-                                                                fill="#0f172a"
-                                                                stroke="#334155"
-                                                                strokeWidth="1"
-                                                            />
-                                                            <text
-                                                                x={node.x + node.width / 2 - 10}
-                                                                y={node.y - node.height / 2 + 11}
-                                                                textAnchor="middle"
-                                                                dominantBaseline="middle"
-                                                                fill="#94a3b8"
-                                                                fontSize="9"
-                                                            >
+                                                            <circle cx={node.x + node.width / 2 - 10} cy={node.y - node.height / 2 + 10} r="8" fill="#0f172a" stroke="#334155" strokeWidth="1" />
+                                                            <text x={node.x + node.width / 2 - 10} y={node.y - node.height / 2 + 11} textAnchor="middle" dominantBaseline="middle" fill="#94a3b8" fontSize="9">
                                                                 {node.lineNumber}
                                                             </text>
                                                         </g>
