@@ -119,6 +119,18 @@ export const useStore = create<CodeFlowState>((set, get) => ({
         });
     },
 
+    loadSessionState: (code: string, language: 'javascript' | 'python' | 'c' | 'java', breakpoints: number[]) => {
+        set({
+            code,
+            language,
+            breakpoints: new Set(breakpoints),
+            flowGraph: null,
+            trace: null,
+            currentStepIndex: -1,
+            playbackState: 'idle'
+        });
+    },
+
     toggleBreakpoint: (line: number) => {
         const breakpoints = new Set(get().breakpoints);
         if (breakpoints.has(line)) {

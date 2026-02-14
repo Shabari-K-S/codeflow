@@ -2,12 +2,15 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useStore } from '../stores/store';
 import { PlaybackControls } from './Controls/PlaybackControls';
-import { Play, SquareActivity, CheckCircle2, Footprints, AlertCircle, ChevronDown } from 'lucide-react';
+import { SessionManager, SaveSessionModal } from './SessionManager/SessionManager';
+import { Play, SquareActivity, CheckCircle2, Footprints, AlertCircle, ChevronDown, FolderOpen, Save } from 'lucide-react';
 import './Header.css';
 
 export function Header() {
     const { language, setLanguage, visualize, execute, flowGraph, trace } = useStore();
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+    const [isSessionManagerOpen, setIsSessionManagerOpen] = useState(false);
+    const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
 
     const handleVisualize = () => {
         visualize();
@@ -16,7 +19,10 @@ export function Header() {
 
     return (
         <header className="header">
-            {/* LEFT SECTION: Brand + Controls */}
+            <SessionManager isOpen={isSessionManagerOpen} onClose={() => setIsSessionManagerOpen(false)} />
+            <SaveSessionModal isOpen={isSaveModalOpen} onClose={() => setIsSaveModalOpen(false)} />
+
+            {/* LEFT SECTION: Brand & File Controls */}
             <div className="header__left">
                 <div className="header__brand">
                     <motion.div
@@ -32,7 +38,37 @@ export function Header() {
                     <span className="header__version">v2.0</span>
                 </div>
 
+                <div className="divider"></div>
+
+                <div className="header__file-controls">
+                    <button
+                        className="action-btn action-btn--secondary"
+                        onClick={() => setIsSessionManagerOpen(true)}
+                        title="Manage Sessions"
+                    >
+                        <FolderOpen size={18} />
+                        <span className="desktop-only">Sessions</span>
+                    </button>
+                    <button
+                        className="action-btn action-btn--secondary"
+                        onClick={() => setIsSaveModalOpen(true)}
+                        title="Save Session"
+                    >
+                        <Save size={18} />
+                        <span className="desktop-only">Save</span>
+                    </button>
+                </div>
+            </div>
+
+            {/* CENTER SECTION: Status Indicators */}
+            <div className="header__center">
+                <PlaybackControls />
+            </div>
+
+            {/* RIGHT SECTION: Controls & Status */}
+            <div className="header__right">
                 <div className="header__controls">
+
                     <div className="language-selector">
                         <button
                             className="language-dropdown-trigger"
@@ -117,15 +153,7 @@ export function Header() {
                         </motion.button>
                     </div>
                 </div>
-            </div>
 
-            {/* CENTER SECTION: Status Indicators */}
-            <div className="header__center">
-                <PlaybackControls />
-            </div>
-
-            {/* RIGHT SECTION: Playback Controls */}
-            <div className="header__right">
                 <div className="header__status">
                     {flowGraph && (
                         <span className="status-badge status-badge--success">

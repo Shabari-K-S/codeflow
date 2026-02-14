@@ -156,4 +156,5 @@ export interface CodeFlowState {
     jumpToStep: (index: number) => void;
     reset: () => void;
     setSpeed: (speed: number) => void;
+    loadSessionState: (code: string, language: 'javascript' | 'python' | 'c' | 'java', breakpoints: number[]) => void;
 }
