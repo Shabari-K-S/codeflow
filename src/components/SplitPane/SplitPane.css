@@ -33,45 +33,54 @@
     align-items: center;
     justify-content: center;
     background-color: transparent;
-    transition: background-color var(--transition-fast);
-    z-index: var(--z-sticky);
+    transition: background-color 0.15s ease;
+    z-index: 30;
+    touch-action: none;
+}
+
+.split-pane--dragging .split-pane__pane {
+    pointer-events: none;
+    user-select: none;
 }
 
 .split-pane__divider--horizontal {
-    width: var(--divider-size, 4px);
+    width: 6px;
     cursor: col-resize;
 }
 
 .split-pane__divider--vertical {
-    height: var(--divider-size, 4px);
+    height: 6px;
     cursor: row-resize;
 }
 
 /* Divider line (the visible element) */
 .split-pane__divider-line {
-    background-color: var(--divider-color, var(--color-border-primary));
-    transition: background-color var(--transition-fast);
+    background-color: var(--color-border-primary, #30363d);
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .split-pane__divider--horizontal .split-pane__divider-line {
-    width: 1px;
+    width: 2px;
     height: 100%;
 }
 
 .split-pane__divider--vertical .split-pane__divider-line {
     width: 100%;
-    height: 1px;
+    height: 2px;
 }
 
 /* Hover and focus states */
 .split-pane__divider:hover,
-.split-pane__divider:focus-visible {
-    background-color: var(--divider-hover-color, var(--color-accent-blue));
+.split-pane__divider:focus-visible,
+.split-pane__divider:active {
+    background-color: rgba(56, 189, 248, 0.2);
 }
 
 .split-pane__divider:hover .split-pane__divider-line,
-.split-pane__divider:focus-visible .split-pane__divider-line {
-    background-color: transparent;
+.split-pane__divider:focus-visible .split-pane__divider-line,
+.split-pane__divider:active .split-pane__divider-line {
+    background-color: #38bdf8;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
 }
 
 /* Focus styles */

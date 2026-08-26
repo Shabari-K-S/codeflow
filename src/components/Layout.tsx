@@ -1,59 +1,72 @@
 import { useState } from 'react';
+import { Code2, Workflow, Boxes } from 'lucide-react';
 import { Header } from './Header';
 import { CodeEditor } from './Editor/CodeEditor';
 import { FlowChart } from './FlowChart/FlowChart';
-import { PlaybackControls } from './Controls/PlaybackControls';
 import { VariableInspector } from './VariablePanel/VariableInspector';
 import { SplitPane } from './SplitPane/SplitPane';
+import { ExecutionDock } from './Controls/ExecutionDock';
 import { useWindowSize } from '../hooks/useWindowSize';
 import './Layout.css';
 
 export function Layout() {
     const { width } = useWindowSize();
-    const isMobile = width < 768;
-    const [activeTab, setActiveTab] = useState<'editor' | 'flow' | 'inspector'>('editor');
+    // Use tabbed mode for mobile and tablets (< 1024px) where 3 columns would be cramped
+    const isMobileOrTablet = width > 0 && width < 1024;
+    const [activeTab, setActiveTab] = useState<'editor' | 'flow' | 'inspector'>('flow');
 
-    if (isMobile) {
+    if (isMobileOrTablet) {
         return (
             <div className="layout mobile-layout">
                 <Header />
                 <main className="mobile-content">
-                    <div className="mobile-tab-content" style={{ display: activeTab === 'editor' ? 'block' : 'none' }}>
+                    <div
+                        className="mobile-tab-content"
+                        style={{ display: activeTab === 'editor' ? 'flex' : 'none' }}
+                    >
                         <CodeEditor />
                     </div>
-                    <div className="mobile-tab-content" style={{ display: activeTab === 'flow' ? 'block' : 'none' }}>
+                    <div
+                        className="mobile-tab-content"
+                        style={{ display: activeTab === 'flow' ? 'flex' : 'none' }}
+                    >
                         <FlowChart />
                     </div>
-                    <div className="mobile-tab-content" style={{ display: activeTab === 'inspector' ? 'block' : 'none' }}>
+                    <div
+                        className="mobile-tab-content"
+                        style={{ display: activeTab === 'inspector' ? 'flex' : 'none' }}
+                    >
                         <VariableInspector />
                     </div>
                 </main>
 
-                {/* Mobile Bottom Timeline */}
-                <div className="mobile-timeline-container">
-                    <PlaybackControls />
-                </div>
+                {/* Mobile / Tablet Bottom Execution Scrubber & Step Dock */}
+                <ExecutionDock />
 
+                {/* Mobile / Tablet Tab Navigation */}
                 <nav className="mobile-nav">
                     <button
                         className={`mobile-nav-btn ${activeTab === 'editor' ? 'active' : ''}`}
                         onClick={() => setActiveTab('editor')}
+                        aria-label="Code Editor"
                     >
-                        <span className="mobile-nav-icon">📝</span>
+                        <Code2 size={18} className="mobile-nav-icon" />
                         <span>Code</span>
                     </button>
                     <button
                         className={`mobile-nav-btn ${activeTab === 'flow' ? 'active' : ''}`}
                         onClick={() => setActiveTab('flow')}
+                        aria-label="Flowchart Visualizer"
                     >
-                        <span className="mobile-nav-icon">🔷</span>
+                        <Workflow size={18} className="mobile-nav-icon" />
                         <span>Flow</span>
                     </button>
                     <button
                         className={`mobile-nav-btn ${activeTab === 'inspector' ? 'active' : ''}`}
                         onClick={() => setActiveTab('inspector')}
+                        aria-label="Variable Inspector"
                     >
-                        <span className="mobile-nav-icon">📦</span>
+                        <Boxes size={18} className="mobile-nav-icon" />
                         <span>Inspector</span>
                     </button>
                 </nav>
@@ -69,7 +82,7 @@ export function Layout() {
                 <SplitPane
                     direction="horizontal"
                     defaultSizes={[30, 45, 25]}
-                    minSizes={[280, 350, 220]}
+                    minSizes={[180, 240, 160]}
                     persistKey="main-horizontal"
                 >
                     <div className="layout__panel">
@@ -83,6 +96,9 @@ export function Layout() {
                     </div>
                 </SplitPane>
             </main>
+
+            {/* Bottom Dockable Execution Timeline & Scrubber */}
+            <ExecutionDock />
         </div>
     );
 }

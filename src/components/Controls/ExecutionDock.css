@@ -1,0 +1,429 @@
+.execution-dock {
+    width: 100%;
+    background: rgba(2, 6, 23, 0.95);
+    border-top: 1px solid rgba(56, 189, 248, 0.2);
+    backdrop-filter: blur(16px);
+    z-index: 50;
+    transition: all 0.25s ease;
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+}
+
+.execution-dock__main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    gap: 16px;
+    min-height: 48px;
+}
+
+.execution-dock__controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.dock-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid rgba(51, 65, 85, 0.6);
+    color: #94a3b8;
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0;
+}
+
+.dock-btn:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #38bdf8;
+}
+
+.dock-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.dock-btn--play {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
+}
+
+.dock-btn--play:hover {
+    background: #0369a1;
+    color: #ffffff;
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.5);
+}
+
+.dock-arrow {
+    font-size: 10px;
+}
+
+/* Scrubber */
+.execution-dock__scrubber-wrapper {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: 550px;
+}
+
+.scrubber-track-container {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: center;
+}
+
+.dock-scrubber-slider {
+    width: 100%;
+    height: 6px;
+    -webkit-appearance: none;
+    appearance: none;
+    background: rgba(30, 41, 59, 0.8);
+    border-radius: 3px;
+    outline: none;
+    cursor: pointer;
+}
+
+.dock-scrubber-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #38bdf8;
+    cursor: pointer;
+    box-shadow: 0 0 8px #38bdf8;
+    transition: transform 0.1s ease;
+}
+
+.dock-scrubber-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.25);
+}
+
+.breakpoint-tick {
+    position: absolute;
+    top: -3px;
+    width: 6px;
+    height: 12px;
+    background: #ef4444;
+    border-radius: 2px;
+    pointer-events: none;
+    box-shadow: 0 0 6px #ef4444;
+}
+
+.dock-step-badge {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #94a3b8;
+    font-family: 'JetBrains Mono', monospace;
+    white-space: nowrap;
+    background: rgba(15, 23, 42, 0.6);
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid rgba(51, 65, 85, 0.5);
+}
+
+.dock-step-badge strong {
+    color: #38bdf8;
+}
+
+.activity-icon {
+    color: #38bdf8;
+}
+
+/* Right Section */
+.execution-dock__right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.dock-explanation-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-family: 'JetBrains Mono', monospace;
+    padding: 4px 10px;
+    border-radius: 6px;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid;
+}
+
+.dock-explanation-pill--condition {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fde68a;
+}
+
+.dock-explanation-pill--assignment {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+}
+
+.dock-explanation-pill--call {
+    background: rgba(168, 85, 247, 0.15);
+    border-color: rgba(168, 85, 247, 0.35);
+    color: #e9d5ff;
+}
+
+.dock-explanation-pill--return {
+    background: rgba(236, 72, 153, 0.15);
+    border-color: rgba(236, 72, 153, 0.35);
+    color: #fbcfe8;
+}
+
+.dock-explanation-pill--output {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.35);
+    color: #a7f3d0;
+}
+
+.dock-explanation-pill--loop {
+    background: rgba(59, 130, 246, 0.15);
+    border-color: rgba(59, 130, 246, 0.35);
+    color: #bfdbfe;
+}
+
+.dock-explanation-pill--general {
+    background: rgba(15, 23, 42, 0.7);
+    border-color: rgba(51, 65, 85, 0.6);
+    color: #cbd5e1;
+}
+
+.exp-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dock-speed-selector {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid rgba(51, 65, 85, 0.6);
+    border-radius: 6px;
+    padding: 2px 6px;
+}
+
+.speed-icon {
+    color: #64748b;
+}
+
+.speed-dropdown {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 11px;
+    font-family: 'JetBrains Mono', monospace;
+    outline: none;
+    cursor: pointer;
+}
+
+.speed-dropdown option {
+    background: #0f172a;
+    color: #f1f5f9;
+}
+
+.dock-toggle-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(15, 23, 42, 0.7);
+    border: 1px solid rgba(51, 65, 85, 0.6);
+    color: #94a3b8;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dock-toggle-btn:hover {
+    color: #f1f5f9;
+    border-color: #64748b;
+}
+
+/* Expanded Drawer */
+.execution-dock__drawer {
+    border-top: 1px solid rgba(51, 65, 85, 0.5);
+    background: rgba(11, 19, 41, 0.98);
+    max-height: 140px;
+    overflow-x: auto;
+    padding: 8px 16px;
+}
+
+.dock-drawer-list {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.dock-step-card {
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(51, 65, 85, 0.6);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: 'JetBrains Mono', monospace;
+    cursor: pointer;
+    flex-shrink: 0;
+    min-width: 140px;
+    max-width: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: all 0.15s ease;
+}
+
+.dock-step-card:hover {
+    border-color: rgba(56, 189, 248, 0.5);
+    transform: translateY(-1px);
+}
+
+.dock-step-card--current {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.15);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+}
+
+.dock-step-card--past {
+    opacity: 0.65;
+}
+
+.dock-step-card__num {
+    font-size: 9px;
+    color: #64748b;
+    font-weight: 700;
+}
+
+.dock-step-card__line {
+    font-size: 10px;
+    color: #38bdf8;
+    font-weight: 600;
+}
+
+.dock-step-card__code {
+    font-size: 10px;
+    color: #f1f5f9;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dock-step-card__badge {
+    font-size: 8.5px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    width: fit-content;
+}
+
+.dock-step-card__badge--output {
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+}
+
+.dock-step-card__badge--error {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fca5a5;
+}
+
+/* ============================================================
+   RESPONSIVE EXECUTION DOCK RULES
+============================================================ */
+
+@media (max-width: 1024px) {
+    .execution-dock__main {
+        padding: 6px 12px;
+        gap: 10px;
+        min-height: 42px;
+    }
+
+    .dock-explanation-pill {
+        max-width: 180px;
+        font-size: 10.5px;
+    }
+}
+
+@media (max-width: 768px) {
+    .execution-dock__main {
+        padding: 5px 8px;
+        gap: 6px;
+        min-height: 40px;
+    }
+
+    .dock-explanation-pill {
+        display: none;
+    }
+
+    .dock-btn {
+        width: 26px;
+        height: 26px;
+    }
+
+    .dock-btn--play {
+        width: 30px;
+        height: 30px;
+    }
+
+    .dock-step-badge {
+        font-size: 10px;
+        padding: 2px 5px;
+    }
+
+    .speed-dropdown {
+        font-size: 10px;
+        padding: 2px 4px;
+        height: 24px;
+    }
+
+    .dock-toggle-btn span:not(.dock-arrow) {
+        display: none;
+    }
+}
+
+@media (max-width: 420px) {
+    .execution-dock__main {
+        padding: 4px 6px;
+        gap: 4px;
+    }
+
+    .dock-btn {
+        width: 24px;
+        height: 24px;
+    }
+
+    .dock-btn--play {
+        width: 26px;
+        height: 26px;
+    }
+
+    .dock-controls-speed {
+        display: none;
+    }
+}

@@ -313,10 +313,10 @@ export function identifyComponents(inputNodes: FlowNode[], inputEdges: FlowEdge[
         // Adjust edge points to match the center offset!
         componentEdges.forEach(edge => {
             if ((edge as any).points) {
-                (edge as any).points.forEach((p: any) => {
-                    p.x -= centerX;
-                    p.y -= centerY;
-                });
+                (edge as any).points = (edge as any).points.map((p: any) => ({
+                    x: p.x - centerX,
+                    y: p.y - centerY
+                }));
             }
         });
 
@@ -350,9 +350,10 @@ function determineTitle(nodes: FlowNode[]): string {
 
     const funcNode = nodes.find(n => n.type === 'function');
     if (funcNode) {
-        let name = funcNode.label.replace('function ', '').replace('()', '');
-        if (name.includes('.')) return `Method: ${name}`;
-        return `Function: ${name}`;
+        const isRec = funcNode.label.includes('🔁');
+        let name = funcNode.label.replace('function ', '').replace('def ', '').replace('()', '').replace('🔁', '').trim();
+        if (name.includes('.')) return `Method: ${name}${isRec ? ' (Recursive 🔄)' : ''}`;
+        return `Function: ${name}${isRec ? ' (Recursive 🔄)' : ''}`;
     }
     return 'Sub-process';
 }
@@ -362,29 +363,15 @@ function determineTitle(nodes: FlowNode[]): string {
 export function generateEdgePath(
     source: LayoutNode,
     target: LayoutNode,
-    edgePoints?: { x: number, y: number }[] // NEW: Optional points from Dagre
+    edgePoints?: { x: number, y: number }[] // Optional points from Dagre
 ): string {
-
     // --- CASE 0: Internal Edges using Dagre Points ---
-    // If points are provided, use them directly for a smooth, natural flow
     if (edgePoints && edgePoints.length > 0) {
-        // Dagre points include start, bends, and end.
-        // We can use a Basis Curve or Monotone X/Y to make it smooth.
-        // Or simple linear segments with L.
-
-        // Construct path: M start L p1 L p2 ... L end
-        // Or better: M start C ...
-        // Let's us basic linear for now, or simple curve interpolation if needed.
-        // Dagre's points are usually the "bends".
-
         let path = `M ${edgePoints[0].x} ${edgePoints[0].y}`;
 
         if (edgePoints.length === 2) {
-            // Straight line
             path += ` L ${edgePoints[1].x} ${edgePoints[1].y}`;
         } else {
-            // Multi-segment: use Curve Basis for smoothness?
-            // Or just lines. Dagre's ortho routing gives "Taxicab" like points.
             for (let i = 1; i < edgePoints.length; i++) {
                 path += ` L ${edgePoints[i].x} ${edgePoints[i].y}`;
             }
@@ -392,39 +379,40 @@ export function generateEdgePath(
         return path;
     }
 
-
-    // --- CASE 1: CALL EDGES (Smooth Bezier) ---
-    // User requested "professional" curve for long jumps
-    // const isCall = edgeType === 'call'; // Removed
-    // const isRecursive = edgeType === 'recursive';
-
-
-
-
     // --- FALLBACK: Standard / Manual Routing ---
-    // (Used if no points provided, e.g. cross-component edges without points)
-
     return generateEdgePathLegacy(source, target);
 }
 
-// Rename the old function to keep as fallback
+// Fallback routing
 function generateEdgePathLegacy(
     source: LayoutNode,
     target: LayoutNode
 ): string {
-    const dx = target.x - source.x;
-
     const sourceBottom = { x: source.x, y: source.y + source.height / 2 };
     const targetTop = { x: target.x, y: target.y - target.height / 2 };
 
-    // Quick straight line for simple cases
-    if (Math.abs(dx) < 2) {
+    // Target is above source (looping back or recursive edge)
+    if (target.y <= source.y + 10) {
+        const loopX = Math.max(source.x + source.width / 2, target.x + target.width / 2) + 36;
+        const r = 8;
+        return `M ${source.x + source.width / 2} ${source.y}
+                L ${loopX - r} ${source.y}
+                Q ${loopX} ${source.y}, ${loopX} ${source.y - r}
+                L ${loopX} ${target.y + r}
+                Q ${loopX} ${target.y}, ${loopX - r} ${target.y}
+                L ${target.x + target.width / 2} ${target.y}`;
+    }
+
+    const dx = target.x - source.x;
+
+    // Quick straight line for simple vertical cases
+    if (Math.abs(dx) < 4) {
         return `M ${sourceBottom.x} ${sourceBottom.y} L ${targetTop.x} ${targetTop.y}`;
     }
 
     // Standard Z-Shape
-    const r = 12;
-    const midY = (source.y + source.height / 2 + target.y - target.height / 2) / 2;
+    const r = 10;
+    const midY = (sourceBottom.y + targetTop.y) / 2;
     const signX = target.x > source.x ? 1 : -1;
 
     return `M ${sourceBottom.x} ${sourceBottom.y}
@@ -434,3 +422,65 @@ function generateEdgePathLegacy(
             Q ${targetTop.x} ${midY}, ${targetTop.x} ${midY + r}
             L ${targetTop.x} ${targetTop.y}`;
 }
+
+// Dedicated clean routing for cross-component edges (e.g., function calls between Main and Function scopes)
+export function generateCrossComponentEdgePath(
+    source: { x: number; y: number; width: number; height: number },
+    target: { x: number; y: number; width: number; height: number }
+): { path: string; labelX: number; labelY: number } {
+    const sourceRight = source.x + source.width / 2;
+    const sourceLeft = source.x - source.width / 2;
+    const targetRight = target.x + target.width / 2;
+    const targetLeft = target.x - target.width / 2;
+
+    let startX: number;
+    let startY = source.y;
+    let endX: number;
+    let endY = target.y;
+
+    // Target is significantly to the right of source
+    if (targetLeft >= sourceRight - 40) {
+        startX = sourceRight;
+        endX = targetLeft;
+        const dx = Math.max(50, (endX - startX) * 0.45);
+        const path = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
+        const labelX = (startX + endX) / 2;
+        const labelY = (startY + endY) / 2;
+        return { path, labelX, labelY };
+    }
+
+    // Target is significantly to the left of source
+    if (sourceLeft >= targetRight - 40) {
+        startX = sourceLeft;
+        endX = targetRight;
+        const dx = Math.max(50, (startX - endX) * 0.45);
+        const path = `M ${startX} ${startY} C ${startX - dx} ${startY}, ${endX + dx} ${endY}, ${endX} ${endY}`;
+        const labelX = (startX + endX) / 2;
+        const labelY = (startY + endY) / 2;
+        return { path, labelX, labelY };
+    }
+
+    // Target is mostly vertical relative to source
+    if (target.y > source.y) {
+        startX = source.x;
+        startY = source.y + source.height / 2;
+        endX = target.x;
+        endY = target.y - target.height / 2;
+        const dy = Math.max(40, (endY - startY) * 0.45);
+        const path = `M ${startX} ${startY} C ${startX} ${startY + dy}, ${endX} ${endY - dy}, ${endX} ${endY}`;
+        const labelX = (startX + endX) / 2;
+        const labelY = (startY + endY) / 2;
+        return { path, labelX, labelY };
+    } else {
+        startX = source.x;
+        startY = source.y - source.height / 2;
+        endX = target.x;
+        endY = target.y + target.height / 2;
+        const dy = Math.max(40, (startY - endY) * 0.45);
+        const path = `M ${startX} ${startY} C ${startX} ${startY - dy}, ${endX} ${endY + dy}, ${endX} ${endY}`;
+        const labelX = (startX + endX) / 2;
+        const labelY = (startY + endY) / 2;
+        return { path, labelX, labelY };
+    }
+}
+

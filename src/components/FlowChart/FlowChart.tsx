@@ -1,50 +1,42 @@
-import { useMemo, useRef, useEffect, useState } from 'react';
+import { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import * as d3 from 'd3';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { toPng } from 'html-to-image';
-import { Download } from 'lucide-react';
 import { useStore } from '../../stores/store';
 
 import './FlowChart.css';
-import { identifyComponents, generateEdgePath } from '../../core/visualizer/layout';
-
-const NODE_COLORS: Record<string, string> = {
-    start: '#4ade80',  // Neon Green
-    end: '#f87171',    // Neon Red
-    decision: '#fbbf24', // Neon Amber
-    loop: '#fbbf24',   // Neon Amber
-    function: '#c084fc', // Neon Purple
-    call: '#60a5fa',   // Neon Blue
-    return: '#f472b6', // Neon Pink
-    process: '#94a3b8', // Slate/White
-    default: '#94a3b8'
-};
-
-function getNodeColor(type: string): string {
-    return NODE_COLORS[type] || NODE_COLORS.default;
-}
-
-function getNodeIcon(type: string): string {
-    switch (type) {
-        case 'start': return '▶';
-        case 'end': return '■';
-        case 'decision': return '◇';
-        case 'loop': return '↻';
-        case 'function': return 'ƒ';
-        case 'call': return '→';
-        case 'return': return '←';
-        default: return '•';
-    }
-}
+import { identifyComponents, generateEdgePath, generateCrossComponentEdgePath, type LayoutNode } from '../../core/visualizer/layout';
+import { FlowChartNode } from './FlowChartNode';
+import { FlowChartToolbar } from './FlowChartToolbar';
+import { FlowChartMinimap } from './FlowChartMinimap';
+import { FlowChartNodeTooltip } from './FlowChartNodeTooltip';
+import { formatValuePretty } from '../../utils/visualizerHelpers';
 
 export function FlowChart() {
-    const { flowGraph, trace, currentStepIndex, playbackState } = useStore();
+    const { flowGraph, trace, currentStepIndex, playbackState, jumpToStep } = useStore();
 
     // State for component positions: { [componentId]: {x, y} }
-    const [positions, setPositions] = useState<Record<string, { x: number, y: number }>>({});
+    const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
     const [selectedComponentId, setSelectedComponentId] = useState<string | null>(null);
+    const [selectedNode, setSelectedNode] = useState<LayoutNode | null>(null);
+    const [hoveredNode, setHoveredNode] = useState<LayoutNode | null>(null);
+    const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
 
-    // Check if execution is complete (at last step OR finished state)
+    // Toolbar state
+    const [zoomLevel, setZoomLevel] = useState<number>(1);
+    const [autoFollow, setAutoFollow] = useState<boolean>(true);
+    const [showMinimap, setShowMinimap] = useState<boolean>(() => {
+        return typeof window !== 'undefined' ? window.innerWidth >= 768 : false;
+    });
+    const [searchQuery, setSearchQuery] = useState<string>('');
+    const [viewTransform, setViewTransform] = useState<{ k: number; x: number; y: number }>({ k: 1, x: 0, y: 0 });
+    const [svgDimensions, setSvgDimensions] = useState<{ width: number; height: number }>({ width: 800, height: 600 });
+
+    const svgRef = useRef<SVGSVGElement>(null);
+    const zoomGroupRef = useRef<SVGGElement>(null);
+    const zoomBehaviorRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+
+    // Check if execution is finished
     const isAtLastStep = trace && currentStepIndex >= trace.totalSteps - 1;
     const isFinished = playbackState === 'finished' || isAtLastStep;
 
@@ -55,27 +47,79 @@ export function FlowChart() {
         return -1;
     }, [trace, currentStepIndex]);
 
+    const currentStep = useMemo(() => {
+        if (trace && currentStepIndex >= 0 && currentStepIndex < trace.steps.length) {
+            return trace.steps[currentStepIndex];
+        }
+        return null;
+    }, [trace, currentStepIndex]);
+
     // Initial identification of components
     const components = useMemo(() => {
         if (!flowGraph) return [];
         return identifyComponents(flowGraph.nodes, flowGraph.edges);
     }, [flowGraph]);
 
+    // Map each node's execution frequency in current trace
+    const nodeExecutionStats = useMemo(() => {
+        const stats = new Map<number, number>();
+        if (!trace) return stats;
+        const limit = currentStepIndex >= 0 ? currentStepIndex + 1 : trace.steps.length;
+        for (let i = 0; i < limit; i++) {
+            const line = trace.steps[i].lineNumber;
+            if (line > 0) {
+                stats.set(line, (stats.get(line) || 0) + 1);
+            }
+        }
+        return stats;
+    }, [trace, currentStepIndex]);
+
+    // Find the currently evaluated variable value if applicable
+    const activeEvaluatedValue = useMemo(() => {
+        if (!currentStep) return undefined;
+        const prevStep = currentStepIndex > 0 && trace ? trace.steps[currentStepIndex - 1] : null;
+        const prevVarMap = new Map(prevStep?.variables.map(v => [v.name, v.value]) || []);
+        const changed = currentStep.variables.find(v => v.name !== 'console' && (!prevVarMap.has(v.name) || prevVarMap.get(v.name) !== v.value));
+        if (changed) {
+            return `${changed.name} = ${formatValuePretty(changed.value)}`;
+        }
+        if (currentStep.output) {
+            return `print: ${currentStep.output}`;
+        }
+        return undefined;
+    }, [currentStep, currentStepIndex, trace]);
+
     // Initialize and Update positions when components change
     useEffect(() => {
         setPositions(prev => {
             const newPositions = { ...prev };
+            let hasChanges = false;
             components.forEach(comp => {
-                newPositions[comp.id] = { x: comp.x, y: comp.y };
+                if (!newPositions[comp.id]) {
+                    newPositions[comp.id] = { x: comp.x, y: comp.y };
+                    hasChanges = true;
+                }
             });
-            return newPositions;
+            return hasChanges ? newPositions : prev;
         });
     }, [components]);
 
-    const svgRef = useRef<SVGSVGElement>(null);
-    const zoomGroupRef = useRef<SVGGElement>(null);
+    // Track SVG size
+    useEffect(() => {
+        if (!svgRef.current) return;
+        const observer = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                setSvgDimensions({
+                    width: entry.contentRect.width || 800,
+                    height: entry.contentRect.height || 600,
+                });
+            }
+        });
+        observer.observe(svgRef.current);
+        return () => observer.disconnect();
+    }, []);
 
-    // Zoom Logic
+    // Zoom & Pan Setup
     useEffect(() => {
         if (!svgRef.current || !zoomGroupRef.current) return;
 
@@ -83,66 +127,100 @@ export function FlowChart() {
         const g = d3.select(zoomGroupRef.current);
 
         const zoom = d3.zoom<SVGSVGElement, unknown>()
-            .scaleExtent([0.1, 4])
+            .scaleExtent([0.1, 4.0])
             .on('zoom', (event) => {
                 g.attr('transform', event.transform);
+                setZoomLevel(event.transform.k);
+                setViewTransform({ k: event.transform.k, x: event.transform.x, y: event.transform.y });
             })
             .filter((event) => {
+                // Wheel zooming and touch gestures are always allowed
                 if (event.type === 'wheel') return true;
-                return !event.target.closest('.draggable-component');
+                if (event.type.startsWith('touch')) return true;
+
+                if (event.type === 'mousedown' || event.type === 'pointerdown') {
+                    // Only primary mouse button (left click)
+                    if (event.button !== 0) return false;
+
+                    const target = event.target as HTMLElement | SVGElement | null;
+                    // If dragging a component handle, let d3.drag handle it
+                    if (target?.closest('.component-drag-handle')) return false;
+                    // Ignore toolbar/controls/minimap clicks
+                    if (
+                        target?.closest('button') ||
+                        target?.closest('input') ||
+                        target?.closest('.flowchart__toolbar') ||
+                        target?.closest('.flowchart-minimap')
+                    ) {
+                        return false;
+                    }
+                    return true;
+                }
+
+                return true;
             });
 
+        zoomBehaviorRef.current = zoom;
         svg.call(zoom);
 
-        // Initial centering logic
-        if (components.length > 0) {
-            const padding = 80;
-            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        return () => {
+            svg.on('.zoom', null);
+        };
+    }, [flowGraph]);
 
-            components.forEach(comp => {
-                const pos = positions[comp.id] || { x: comp.x, y: comp.y };
-                minX = Math.min(minX, pos.x - comp.width / 2);
-                maxX = Math.max(maxX, pos.x + comp.width / 2);
-                minY = Math.min(minY, pos.y - comp.height / 2);
-                maxY = Math.max(maxY, pos.y + comp.height / 2);
-            });
-
-            minX -= padding;
-            maxX += padding;
-            minY -= padding;
-            maxY += padding;
-
-            const graphWidth = maxX - minX;
-            const graphHeight = maxY - minY;
-            const midX = (minX + maxX) / 2;
-            const midY = (minY + maxY) / 2;
-
-            const { width: svgWidth, height: svgHeight } = svgRef.current.getBoundingClientRect();
-
-            if (graphWidth > 0 && graphHeight > 0 && svgWidth > 0 && svgHeight > 0) {
-                const scale = Math.min(
-                    1,
-                    Math.min(svgWidth / graphWidth, svgHeight / graphHeight) * 0.9
-                );
-
-                const initialTransform = d3.zoomIdentity
-                    .translate(svgWidth / 2, svgHeight / 2)
-                    .scale(scale)
-                    .translate(-midX, -midY);
-
-                svg.call(zoom.transform, initialTransform);
-            }
-        }
-
-    }, [components, positions]);
-
-    // Drag Logic
+    // Initial centering logic - runs only when flowGraph changes or first mounted
+    const lastGraphRef = useRef<any>(null);
     useEffect(() => {
-        if (!components.length) return;
+        if (!svgRef.current || !zoomBehaviorRef.current || components.length === 0) return;
+        if (lastGraphRef.current === flowGraph) return;
+        lastGraphRef.current = flowGraph;
+
+        const padding = 100;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 
         components.forEach(comp => {
-            const group = d3.select<SVGGElement, unknown>(`#component-${comp.id}`);
-            if (group.empty()) return;
+            minX = Math.min(minX, comp.x - comp.width / 2);
+            maxX = Math.max(maxX, comp.x + comp.width / 2);
+            minY = Math.min(minY, comp.y - comp.height / 2);
+            maxY = Math.max(maxY, comp.y + comp.height / 2);
+        });
+
+        minX -= padding;
+        maxX += padding;
+        minY -= padding;
+        maxY += padding;
+
+        const graphWidth = maxX - minX;
+        const graphHeight = maxY - minY;
+        const midX = (minX + maxX) / 2;
+        const midY = (minY + maxY) / 2;
+
+        const { width: svgWidth, height: svgHeight } = svgRef.current.getBoundingClientRect();
+
+        if (graphWidth > 0 && graphHeight > 0 && svgWidth > 0 && svgHeight > 0) {
+            const scale = Math.min(
+                1,
+                Math.min(svgWidth / graphWidth, svgHeight / graphHeight) * 0.88
+            );
+
+            const initialTransform = d3.zoomIdentity
+                .translate(svgWidth / 2, svgHeight / 2)
+                .scale(scale)
+                .translate(-midX, -midY);
+
+            d3.select(svgRef.current).call(zoomBehaviorRef.current.transform, initialTransform);
+            setViewTransform({ k: scale, x: initialTransform.x, y: initialTransform.y });
+            setZoomLevel(scale);
+        }
+    }, [components, flowGraph]);
+
+    // Drag Logic for Component Handles
+    useEffect(() => {
+        if (!components.length || !svgRef.current) return;
+
+        components.forEach(comp => {
+            const handle = d3.select<SVGGElement, unknown>(`#handle-${comp.id}`);
+            if (handle.empty()) return;
 
             const drag = d3.drag<SVGGElement, unknown>()
                 .on('start', (event) => {
@@ -150,11 +228,13 @@ export function FlowChart() {
                     d3.select(event.sourceEvent.target).style('cursor', 'grabbing');
                 })
                 .on('drag', (event) => {
+                    const currentTransform = svgRef.current ? d3.zoomTransform(svgRef.current) : d3.zoomIdentity;
+                    const k = currentTransform.k || 1;
                     setPositions(prev => ({
                         ...prev,
                         [comp.id]: {
-                            x: (prev[comp.id]?.x || 0) + event.dx,
-                            y: (prev[comp.id]?.y || 0) + event.dy
+                            x: (prev[comp.id]?.x ?? comp.x) + event.dx / k,
+                            y: (prev[comp.id]?.y ?? comp.y) + event.dy / k,
                         }
                     }));
                 })
@@ -162,216 +242,319 @@ export function FlowChart() {
                     d3.select(event.sourceEvent.target).style('cursor', 'grab');
                 });
 
-            group.call(drag);
+            handle.call(drag);
         });
+    }, [components]);
 
+    // Helper: Node Absolute Position
+    const getNodeAbsPos = useCallback((nodeId: string) => {
+        for (const comp of components) {
+            const node = comp.nodes.find(n => n.id === nodeId);
+            if (node) {
+                const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
+                return {
+                    x: compPos.x + node.x,
+                    y: compPos.y + node.y,
+                    width: node.width,
+                    height: node.height,
+                    node,
+                    comp
+                };
+            }
+        }
+        return null;
     }, [components, positions]);
 
-    const handleExport = async () => {
-        if (!svgRef.current) return;
+    // Auto-follow active node when step changes
+    useEffect(() => {
+        if (!autoFollow || !svgRef.current || currentLine <= 0 || !zoomBehaviorRef.current) return;
 
+        for (const comp of components) {
+            const activeNode = comp.nodes.find(n => n.lineNumber === currentLine);
+            if (activeNode) {
+                const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
+                const targetX = compPos.x + activeNode.x;
+                const targetY = compPos.y + activeNode.y;
+
+                const { width, height } = svgRef.current.getBoundingClientRect();
+                const svg = d3.select(svgRef.current);
+                const currentTransform = d3.zoomTransform(svgRef.current);
+
+                const newTransform = d3.zoomIdentity
+                    .translate(width / 2, height / 2)
+                    .scale(currentTransform.k)
+                    .translate(-targetX, -targetY);
+
+                svg.transition()
+                    .duration(400)
+                    .ease(d3.easeCubicOut)
+                    .call(zoomBehaviorRef.current.transform, newTransform);
+                break;
+            }
+        }
+    }, [currentLine, autoFollow, components, positions]);
+
+    // Zoom Controls
+    const handleZoomIn = () => {
+        if (!svgRef.current || !zoomBehaviorRef.current) return;
+        d3.select(svgRef.current).transition().duration(250).call(zoomBehaviorRef.current.scaleBy, 1.25);
+    };
+
+    const handleZoomOut = () => {
+        if (!svgRef.current || !zoomBehaviorRef.current) return;
+        d3.select(svgRef.current).transition().duration(250).call(zoomBehaviorRef.current.scaleBy, 0.8);
+    };
+
+    const handleResetZoom = () => {
+        if (!svgRef.current || !zoomBehaviorRef.current) return;
+        d3.select(svgRef.current).transition().duration(300).call(zoomBehaviorRef.current.scaleTo, 1);
+    };
+
+    const handleFitView = () => {
+        if (!svgRef.current || !zoomBehaviorRef.current || components.length === 0) return;
+        const padding = 100;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+        components.forEach(comp => {
+            const pos = positions[comp.id] || { x: comp.x, y: comp.y };
+            minX = Math.min(minX, pos.x - comp.width / 2);
+            maxX = Math.max(maxX, pos.x + comp.width / 2);
+            minY = Math.min(minY, pos.y - comp.height / 2);
+            maxY = Math.max(maxY, pos.y + comp.height / 2);
+        });
+
+        minX -= padding;
+        maxX += padding;
+        minY -= padding;
+        maxY += padding;
+
+        const graphWidth = maxX - minX;
+        const graphHeight = maxY - minY;
+        const midX = (minX + maxX) / 2;
+        const midY = (minY + maxY) / 2;
+
+        const { width: svgWidth, height: svgHeight } = svgRef.current.getBoundingClientRect();
+        const scale = Math.min(1.2, Math.min(svgWidth / graphWidth, svgHeight / graphHeight) * 0.9);
+
+        const newTransform = d3.zoomIdentity
+            .translate(svgWidth / 2, svgHeight / 2)
+            .scale(scale)
+            .translate(-midX, -midY);
+
+        d3.select(svgRef.current).transition().duration(400).call(zoomBehaviorRef.current.transform, newTransform);
+    };
+
+    const handleMinimapNavigate = (targetX: number, targetY: number) => {
+        if (!svgRef.current || !zoomBehaviorRef.current) return;
+        const { width, height } = svgRef.current.getBoundingClientRect();
+        const currentTransform = d3.zoomTransform(svgRef.current);
+        const newTransform = d3.zoomIdentity
+            .translate(width / 2, height / 2)
+            .scale(currentTransform.k)
+            .translate(-targetX, -targetY);
+        d3.select(svgRef.current).transition().duration(300).call(zoomBehaviorRef.current.transform, newTransform);
+    };
+
+    // Node click & jump handling
+    const handleNodeSelect = (node: LayoutNode) => {
+        setSelectedNode(node);
+        if (trace && node.lineNumber > 0) {
+            const stepIdx = trace.steps.findIndex(s => s.lineNumber === node.lineNumber);
+            if (stepIdx >= 0) {
+                jumpToStep(stepIdx);
+            }
+        }
+    };
+
+    const handleNodeHover = (node: LayoutNode | null, event?: React.MouseEvent) => {
+        setHoveredNode(node);
+        if (node && event) {
+            const rect = svgRef.current?.getBoundingClientRect();
+            if (rect) {
+                setTooltipPos({
+                    x: event.clientX - rect.left + 15,
+                    y: event.clientY - rect.top + 15,
+                });
+            }
+        } else {
+            setTooltipPos(null);
+        }
+    };
+
+    // Export Handlers
+    const handleExportPNG = async () => {
+        if (!svgRef.current) return;
         try {
             const dataUrl = await toPng(svgRef.current as unknown as HTMLElement, {
-                backgroundColor: '#0f172a',
-                fontEmbedCSS: '', // Prevention for cross-origin font errors
-                style: {
-                    transform: 'scale(1)',
-                }
+                backgroundColor: '#020617',
+                fontEmbedCSS: '',
+                quality: 0.95,
             });
-
             const link = document.createElement('a');
             link.download = `codeflow-diagram-${Date.now()}.png`;
             link.href = dataUrl;
             link.click();
         } catch (err) {
-            console.error('Failed to export flowchart:', err);
+            console.error('Failed to export flowchart PNG:', err);
         }
     };
 
-    if (!flowGraph) {
-        return (
-            <div className="flowchart flowchart--empty">
-                <div className="flowchart__placeholder">
-                    <div className="flowchart__placeholder-icon">
-                        <svg viewBox="0 0 100 100" width="80" height="80">
-                            <rect x="10" y="10" width="30" height="20" rx="3" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.3" />
-                            <line x1="25" y1="30" x2="25" y2="45" stroke="currentColor" strokeWidth="2" opacity="0.3" />
-                            <polygon points="25,50 15,70 35,70" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.3" />
-                        </svg>
-                    </div>
-                    <h3>Ready to Visualize</h3>
-                    <p>Write code in the editor and click <span className="highlight">Visualize</span> to see the flow</p>
-                </div>
-            </div>
-        );
-    }
+    const handleExportSVG = () => {
+        if (!svgRef.current) return;
+        const svgData = new XMLSerializer().serializeToString(svgRef.current);
+        const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.download = `codeflow-diagram-${Date.now()}.svg`;
+        link.href = url;
+        link.click();
+        URL.revokeObjectURL(url);
+    };
 
     return (
-        <div className="flowchart">
-            <div className="flowchart__toolbar">
-                <span className="flowchart__stats">
-                    {flowGraph.nodes.length} nodes • {flowGraph.edges.length} edges
-                </span>
-                <div className="flowchart__actions">
-                    <button
-                        className="flowchart__btn"
-                        onClick={handleExport}
-                        title="Export as PNG"
-                    >
-                        <Download size={14} />
-                        <span>Export</span>
-                    </button>
-                    <span className="flowchart__hint">
-                        Drag components to rearrange
-                    </span>
-                </div>
-            </div>
+        <div className="flowchart" onClick={() => setSelectedNode(null)}>
+            {/* Toolbar */}
+            {flowGraph && (
+                <FlowChartToolbar
+                    nodeCount={flowGraph.nodes.length}
+                    edgeCount={flowGraph.edges.length}
+                    zoomLevel={zoomLevel}
+                    autoFollow={autoFollow}
+                    showMinimap={showMinimap}
+                    searchQuery={searchQuery}
+                    onZoomIn={handleZoomIn}
+                    onZoomOut={handleZoomOut}
+                    onResetZoom={handleResetZoom}
+                    onFitView={handleFitView}
+                    onToggleAutoFollow={() => setAutoFollow(!autoFollow)}
+                    onToggleMinimap={() => setShowMinimap(!showMinimap)}
+                    onSearchChange={setSearchQuery}
+                    onExportPNG={handleExportPNG}
+                    onExportSVG={handleExportSVG}
+                />
+            )}
 
+            {/* Empty state placeholder overlay */}
+            {!flowGraph && (
+                <div className="flowchart__placeholder-overlay">
+                    <div className="flowchart__placeholder">
+                        <div className="flowchart__placeholder-icon">
+                            <svg viewBox="0 0 100 100" width="80" height="80">
+                                <rect x="15" y="15" width="70" height="28" rx="8" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
+                                <line x1="50" y1="43" x2="50" y2="60" stroke="currentColor" strokeWidth="2" opacity="0.5" />
+                                <polygon points="50,60 75,75 50,90 25,75" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
+                            </svg>
+                        </div>
+                        <h3>Interactive Visualizer</h3>
+                        <p>Click <span className="highlight">Visualize</span> in the top header or load an algorithm template to explore step-by-step logic.</p>
+                    </div>
+                </div>
+            )}
+
+            {/* SVG Canvas */}
             <svg
                 ref={svgRef}
                 className="flowchart__svg"
                 style={{ width: '100%', height: '100%' }}
             >
                 <defs>
-                    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#475569" />
+                    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#64748b" />
                     </marker>
-                    <marker id="arrow-active" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#38bdf8" />
+                    <marker id="arrow-active" markerWidth="9" markerHeight="9" refX="8" refY="3.5" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,7 L8,3.5 z" fill="#38bdf8" />
                     </marker>
-                    <marker id="arrow-true" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#4ade80" />
+                    <marker id="arrow-true" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#10b981" />
                     </marker>
-                    <marker id="arrow-false" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#f87171" />
+                    <marker id="arrow-false" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#ef4444" />
                     </marker>
-                    <marker id="arrow-recursive" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#fb923c" />
+                    <marker id="arrow-loop" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#f59e0b" />
                     </marker>
-                    <marker id="arrow-call" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
-                        <path d="M0,0 L0,6 L9,3 z" fill="#c084fc" />
+                    <marker id="arrow-call" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#a855f7" />
                     </marker>
 
-                    <filter id="neon-glow" x="-50%" y="-50%" width="200%" height="200%">
-                        <feGaussianBlur stdDeviation="3.5" result="coloredBlur" />
+                    <filter id="active-glow" x="-50%" y="-50%" width="200%" height="200%">
+                        <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="blur1" />
+                        <feGaussianBlur in="SourceGraphic" stdDeviation="8" result="blur2" />
                         <feMerge>
-                            <feMergeNode in="coloredBlur" />
+                            <feMergeNode in="blur2" />
+                            <feMergeNode in="blur1" />
                             <feMergeNode in="SourceGraphic" />
                         </feMerge>
                     </filter>
 
-                    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                        <circle cx="2" cy="2" r="1" fill="rgba(56, 189, 248, 0.15)" />
+                    <pattern id="grid-dots" width="36" height="36" patternUnits="userSpaceOnUse">
+                        <circle cx="18" cy="18" r="1" fill="rgba(56, 189, 248, 0.12)" />
                     </pattern>
                 </defs>
 
-                <rect x="-50000" y="-50000" width="100000" height="100000" fill="url(#grid)" />
-
+                {/* Main Zoom and Pan Group Container */}
                 <g ref={zoomGroupRef}>
-                    {flowGraph && (() => {
+                    {/* Infinite Canvas Grid */}
+                    <rect x="-100000" y="-100000" width="200000" height="200000" fill="url(#grid-dots)" style={{ pointerEvents: 'all' }} />
+
+                    {/* Global Cross-Component Edges */}
+                    {(() => {
+                        if (!flowGraph) return null;
                         const localEdgeIds = new Set<string>();
                         components.forEach(c => c.edges.forEach(e => localEdgeIds.add(e.id)));
                         const globalEdges = flowGraph.edges.filter(e => !localEdgeIds.has(e.id));
 
-                        const getNodeAbsPos = (nodeId: string) => {
-                            for (const comp of components) {
-                                const node = comp.nodes.find(n => n.id === nodeId);
-                                if (node) {
-                                    const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
-                                    return {
-                                        x: compPos.x + node.x,
-                                        y: compPos.y + node.y,
-                                        width: node.width,
-                                        height: node.height,
-                                        node,
-                                        comp
-                                    };
-                                }
-                            }
-                            return null;
-                        };
-
-                        const getFunctionEntryNode = (nodeId: string) => {
-                            for (const comp of components) {
-                                const hasNode = comp.nodes.find(n => n.id === nodeId);
-                                if (hasNode) {
-                                    const funcEntry = comp.nodes.find(n => n.type === 'function');
-                                    if (funcEntry) {
-                                        const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
-                                        return {
-                                            x: compPos.x + funcEntry.x,
-                                            y: compPos.y + funcEntry.y,
-                                            width: funcEntry.width,
-                                            height: funcEntry.height,
-                                            node: funcEntry,
-                                            comp
-                                        };
-                                    }
-                                    const topmostNode = comp.nodes.reduce((top, n) =>
-                                        n.y < top.y ? n : top, comp.nodes[0]);
-                                    const compPos = positions[comp.id] || { x: comp.x, y: comp.y };
-                                    return {
-                                        x: compPos.x + topmostNode.x,
-                                        y: compPos.y + topmostNode.y,
-                                        width: topmostNode.width,
-                                        height: topmostNode.height,
-                                        node: topmostNode,
-                                        comp
-                                    };
-                                }
-                            }
-                            return null;
-                        };
-
                         return globalEdges.map((edge) => {
                             const sourceInfo = getNodeAbsPos(edge.source);
-                            const targetInfo = edge.type === 'call'
-                                ? getFunctionEntryNode(edge.target)
-                                : getNodeAbsPos(edge.target);
+                            const targetInfo = getNodeAbsPos(edge.target);
 
                             if (!sourceInfo || !targetInfo) return null;
 
                             const sourceLayout = { ...sourceInfo.node, x: sourceInfo.x, y: sourceInfo.y };
                             const targetLayout = { ...targetInfo.node, x: targetInfo.x, y: targetInfo.y };
-
-                            const path = generateEdgePath(sourceLayout, targetLayout);
+                            const { path, labelX, labelY } = generateCrossComponentEdgePath(sourceLayout, targetLayout);
 
                             const isCall = edge.type === 'call';
-                            const strokeColor = isCall ? '#c084fc' : '#94a3b8';
-                            const markerEnd = isCall ? 'url(#arrow-call)' : 'url(#arrow)';
-                            const strokeDash = isCall ? '6 4' : '4 4';
-
-                            let labelX: number;
-                            let labelY: number;
-
-                            if (isCall) {
-                                const sourceBottom = sourceLayout.y + sourceLayout.height / 2;
-                                labelX = sourceLayout.x + 40;
-                                labelY = sourceBottom + 30;
-                            } else {
-                                labelX = (sourceLayout.x + targetLayout.x) / 2;
-                                labelY = (sourceLayout.y + targetLayout.y) / 2;
-                            }
+                            const isActive = sourceLayout.lineNumber === currentLine || targetLayout.lineNumber === currentLine;
+                            const strokeColor = isActive ? '#38bdf8' : isCall ? '#a855f7' : '#64748b';
+                            const markerEnd = isActive ? 'url(#arrow-active)' : isCall ? 'url(#arrow-call)' : 'url(#arrow)';
 
                             return (
                                 <g key={edge.id} className="global-edge">
-                                    <path d={path} fill="none" stroke="#0f172a" strokeWidth={6} opacity={0.8} />
+                                    <path d={path} fill="none" stroke="#020617" strokeWidth={6} opacity={0.9} />
                                     <motion.path
                                         d={path}
                                         fill="none"
                                         stroke={strokeColor}
-                                        strokeWidth={2}
-                                        strokeDasharray={strokeDash}
+                                        strokeWidth={isActive ? 2.5 : 1.8}
+                                        strokeDasharray={isActive ? '6 4' : '4 4'}
                                         strokeLinecap="round"
                                         markerEnd={markerEnd}
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        transition={{ duration: 0.5 }}
+                                        animate={isActive ? { strokeDashoffset: -20 } : { strokeDashoffset: 0 }}
+                                        transition={isActive ? { duration: 1, repeat: Infinity, ease: 'linear' } : {}}
                                     />
                                     {edge.label && (
                                         <g transform={`translate(${labelX}, ${labelY})`}>
-                                            <rect x="-24" y="-10" width="48" height="20" rx="6" fill="#1e293b" stroke={strokeColor} strokeWidth="1" filter="url(#neon-glow)" />
-                                            <text textAnchor="middle" dominantBaseline="middle" fill={strokeColor} fontSize="10" fontWeight="600" fontFamily="'JetBrains Mono', monospace">
+                                            <rect
+                                                x="-20"
+                                                y="-8"
+                                                width="40"
+                                                height="16"
+                                                rx="4"
+                                                fill="#0f172a"
+                                                stroke="#a855f7"
+                                                strokeWidth="1"
+                                            />
+                                            <text
+                                                x="0"
+                                                y="0"
+                                                textAnchor="middle"
+                                                dominantBaseline="middle"
+                                                fill="#c084fc"
+                                                fontSize="9"
+                                                fontFamily="'JetBrains Mono', monospace"
+                                                fontWeight="600"
+                                            >
                                                 {edge.label}
                                             </text>
                                         </g>
@@ -381,10 +564,11 @@ export function FlowChart() {
                         });
                     })()}
 
+                    {/* Components & Scopes */}
                     {components.map(comp => {
                         const pos = positions[comp.id] || { x: comp.x, y: comp.y };
                         const isSelected = selectedComponentId === comp.id;
-                        const padding = 40;
+                        const padding = 36;
                         const boxWidth = comp.width + padding * 2;
                         const boxHeight = comp.height + padding * 2;
 
@@ -392,14 +576,10 @@ export function FlowChart() {
                             <g
                                 key={comp.id}
                                 id={`component-${comp.id}`}
-                                className="draggable-component"
+                                className="flowchart-component"
                                 transform={`translate(${pos.x}, ${pos.y})`}
-                                style={{ cursor: 'grab' }}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedComponentId(comp.id);
-                                }}
                             >
+                                {/* Component Backdrop Container */}
                                 <rect
                                     x={-boxWidth / 2}
                                     y={-boxHeight / 2}
@@ -407,97 +587,137 @@ export function FlowChart() {
                                     height={boxHeight}
                                     fill="rgba(15, 23, 42, 0.4)"
                                     stroke={isSelected ? '#38bdf8' : '#334155'}
-                                    strokeWidth={isSelected ? 2 : 1}
-                                    strokeDasharray="8 6"
-                                    rx="12"
-                                    opacity="0.8"
+                                    strokeWidth={isSelected ? 1.5 : 1}
+                                    strokeDasharray="6 4"
+                                    rx="14"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedComponentId(comp.id);
+                                    }}
                                 />
-                                {isSelected && (
-                                    <rect x={-boxWidth / 2} y={-boxHeight / 2} width={boxWidth} height={boxHeight} fill="none" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.3" rx="12" filter="url(#neon-glow)" />
-                                )}
 
+                                {/* Component Title Header Pill (Drag Handle) */}
+                                {(() => {
+                                    const pillWidth = Math.max(120, comp.title.length * 8 + 28);
+                                    return (
+                                        <g
+                                            id={`handle-${comp.id}`}
+                                            className="component-drag-handle"
+                                            transform={`translate(${-boxWidth / 2 + 16}, ${-boxHeight / 2 - 14})`}
+                                            style={{ cursor: 'grab' }}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setSelectedComponentId(comp.id);
+                                            }}
+                                        >
+                                            <rect
+                                                x="0"
+                                                y="0"
+                                                width={pillWidth}
+                                                height="26"
+                                                rx="6"
+                                                fill="#0f172a"
+                                                stroke={isSelected ? '#38bdf8' : '#334155'}
+                                                strokeWidth="1.2"
+                                            />
+                                            <text
+                                                x={pillWidth / 2}
+                                                y="14"
+                                                textAnchor="middle"
+                                                dominantBaseline="middle"
+                                                fill={isSelected ? '#38bdf8' : '#94a3b8'}
+                                                fontSize="10.5"
+                                                fontWeight="600"
+                                                fontFamily="'JetBrains Mono', monospace"
+                                                style={{ pointerEvents: 'none', userSelect: 'none' }}
+                                            >
+                                                {comp.title}
+                                            </text>
+                                        </g>
+                                    );
+                                })()}
+
+                                {/* Internal Edges */}
                                 <g className="edges">
                                     {comp.edges.map((edge) => {
                                         const source = comp.nodes.find(n => n.id === edge.source);
                                         const target = comp.nodes.find(n => n.id === edge.target);
-
                                         if (!source || !target) return null;
 
-                                        const isLoopBack = edge.type === 'loop-back';
-                                        const isRecursive = edge.type === 'recursive';
                                         const edgePoints = (edge as any).points;
-
                                         const path = generateEdgePath(source, target, edgePoints);
                                         const isActive = source.lineNumber === currentLine || target.lineNumber === currentLine;
 
                                         let strokeColor = '#475569';
                                         let markerEnd = 'url(#arrow)';
-                                        let strokeDash = '4 4';
+                                        let strokeDash = 'none';
 
                                         if (isActive) {
                                             strokeColor = '#38bdf8';
                                             markerEnd = 'url(#arrow-active)';
+                                            strokeDash = '6 4';
                                         } else if (edge.type === 'true') {
-                                            strokeColor = '#4ade80';
+                                            strokeColor = '#10b981';
                                             markerEnd = 'url(#arrow-true)';
                                         } else if (edge.type === 'false') {
-                                            strokeColor = '#f87171';
+                                            strokeColor = '#ef4444';
                                             markerEnd = 'url(#arrow-false)';
-                                        } else if (edge.type === 'recursive') {
-                                            strokeColor = '#fb923c';
-                                            markerEnd = 'url(#arrow-recursive)';
+                                        } else if (edge.type === 'loop-back' || edge.type === 'recursive') {
+                                            strokeColor = '#f59e0b';
+                                            markerEnd = 'url(#arrow-loop)';
+                                            strokeDash = '5 3';
                                         } else if (edge.type === 'call') {
-                                            strokeColor = '#c084fc';
+                                            strokeColor = '#a855f7';
                                             markerEnd = 'url(#arrow-call)';
-                                            strokeDash = '6 4';
+                                            strokeDash = '5 3';
                                         }
 
                                         let labelX = (source.x + target.x) / 2;
                                         let labelY = (source.y + target.y) / 2;
-                                        const isVertical = Math.abs(source.x - target.x) < 20;
 
-                                        if (edge.type === 'true') {
-                                            if (isVertical) {
-                                                labelX = source.x + 20;
-                                                labelY = source.y + source.height / 2 + 30;
-                                            } else {
-                                                labelX = source.x - source.width / 2 - 40;
-                                                labelY = source.y - 5;
-                                            }
-                                        } else if (edge.type === 'false') {
-                                            if (isVertical) {
-                                                labelX = source.x + 20;
-                                                labelY = source.y + source.height / 2 + 30;
-                                            } else {
-                                                labelX = source.x + source.width / 2 + 40;
-                                                labelY = source.y - 5;
-                                            }
-                                        } else if (isLoopBack || isRecursive) {
-                                            labelX = (comp.width / 2) + 50;
+                                        if (edgePoints && edgePoints.length > 2) {
+                                            const mid = Math.floor(edgePoints.length / 2);
+                                            labelX = edgePoints[mid].x;
+                                            labelY = edgePoints[mid].y;
+                                        } else if (target.y <= source.y + 10) {
+                                            labelX = Math.max(source.x + source.width / 2, target.x + target.width / 2) + 36;
                                             labelY = (source.y + target.y) / 2;
-                                        } else {
-                                            labelX = (source.x + target.x) / 2 + 10;
                                         }
 
                                         return (
                                             <g key={edge.id}>
-                                                <path d={path} fill="none" stroke="#0f172a" strokeWidth={6} opacity={0.8} />
+                                                <path d={path} fill="none" stroke="#020617" strokeWidth={5} opacity={0.9} />
                                                 <motion.path
                                                     d={path}
                                                     fill="none"
                                                     stroke={strokeColor}
-                                                    strokeWidth={isActive ? 2.5 : 2}
+                                                    strokeWidth={isActive ? 2.5 : 1.6}
                                                     strokeDasharray={strokeDash}
                                                     strokeLinecap="round"
                                                     markerEnd={markerEnd}
-                                                    initial={{ strokeDashoffset: 0 }}
                                                     animate={isActive ? { strokeDashoffset: -20 } : { strokeDashoffset: 0 }}
                                                     transition={isActive ? { duration: 1, repeat: Infinity, ease: 'linear' } : {}}
                                                 />
                                                 {edge.label && (
                                                     <g transform={`translate(${labelX}, ${labelY})`}>
-                                                        <rect x="-24" y="-10" width="48" height="20" rx="6" fill="#1e293b" stroke={strokeColor} strokeWidth="1" filter="url(#neon-glow)" />
-                                                        <text textAnchor="middle" dominantBaseline="middle" fill={strokeColor} fontSize="10" fontWeight="600" fontFamily="'JetBrains Mono', monospace">
+                                                        <rect
+                                                            x="-20"
+                                                            y="-8"
+                                                            width="40"
+                                                            height="16"
+                                                            rx="4"
+                                                            fill="#0b1329"
+                                                            stroke={strokeColor}
+                                                            strokeWidth="1"
+                                                        />
+                                                        <text
+                                                            textAnchor="middle"
+                                                            dominantBaseline="middle"
+                                                            fill={strokeColor}
+                                                            fontSize="9"
+                                                            fontWeight="700"
+                                                            fontFamily="'JetBrains Mono', monospace"
+                                                        >
                                                             {edge.label}
                                                         </text>
                                                     </g>
@@ -507,65 +727,66 @@ export function FlowChart() {
                                     })}
                                 </g>
 
+                                {/* Nodes */}
                                 <g className="nodes">
-                                    <AnimatePresence>
-                                        {comp.nodes.map((node) => {
-                                            const isEndNodeActive = isFinished && node.type === 'end';
-                                            const isLineActive = node.lineNumber === currentLine && node.lineNumber > 0;
-                                            const isActive = isEndNodeActive || isLineActive;
-                                            const color = getNodeColor(node.type);
-                                            const icon = getNodeIcon(node.type);
+                                    {comp.nodes.map((node) => {
+                                        const isEndNodeActive = isFinished && node.type === 'end';
+                                        const isLineActive = node.lineNumber === currentLine && node.lineNumber > 0;
+                                        const isActive = isEndNodeActive || isLineActive;
+                                        const isSelectedNode = selectedNode?.id === node.id;
+                                        const isSearchMatched = searchQuery ? node.label.toLowerCase().includes(searchQuery.toLowerCase()) : false;
 
-                                            return (
-                                                <motion.g
-                                                    key={node.id}
-                                                    initial={{ opacity: 0, scale: 0.9 }}
-                                                    animate={{ opacity: 1, scale: 1 }}
-                                                    exit={{ opacity: 0, scale: 0.9 }}
-                                                    transition={{ duration: 0.3 }}
-                                                >
-                                                    <rect
-                                                        x={node.x - node.width / 2}
-                                                        y={node.y - node.height / 2}
-                                                        width={node.width}
-                                                        height={node.height}
-                                                        rx="6"
-                                                        fill="#1e293b"
-                                                        stroke={isActive ? color : '#334155'}
-                                                        strokeWidth={isActive ? 2 : 1}
-                                                        filter={isActive ? 'url(#neon-glow)' : undefined}
-                                                    />
-                                                    <path
-                                                        d={`M ${node.x - node.width / 2} ${node.y - node.height / 2 + 6} L ${node.x - node.width / 2} ${node.y + node.height / 2 - 6}`}
-                                                        stroke={color}
-                                                        strokeWidth="3"
-                                                        strokeLinecap="round"
-                                                        transform="translate(4, 0)"
-                                                    />
-                                                    <text x={node.x - node.width / 2 + 20} y={node.y + 1} textAnchor="middle" dominantBaseline="middle" fill={color} fontSize="12" fontWeight="bold">
-                                                        {icon}
-                                                    </text>
-                                                    <text x={node.x + 10} y={node.y} textAnchor="middle" dominantBaseline="middle" fill="#f1f5f9" fontSize="11" fontFamily="'JetBrains Mono', monospace" fontWeight="500">
-                                                        {node.label.length > 18 ? node.label.slice(0, 16) + '..' : node.label}
-                                                    </text>
-                                                    {node.lineNumber > 0 && (
-                                                        <g>
-                                                            <circle cx={node.x + node.width / 2 - 10} cy={node.y - node.height / 2 + 10} r="8" fill="#0f172a" stroke="#334155" strokeWidth="1" />
-                                                            <text x={node.x + node.width / 2 - 10} y={node.y - node.height / 2 + 11} textAnchor="middle" dominantBaseline="middle" fill="#94a3b8" fontSize="9">
-                                                                {node.lineNumber}
-                                                            </text>
-                                                        </g>
-                                                    )}
-                                                </motion.g>
-                                            );
-                                        })}
-                                    </AnimatePresence>
+                                        const execCount = node.lineNumber > 0 ? (nodeExecutionStats.get(node.lineNumber) || 0) : 0;
+
+                                        return (
+                                            <FlowChartNode
+                                                key={node.id}
+                                                node={node}
+                                                isActive={isActive || isSearchMatched}
+                                                isSelected={isSelectedNode}
+                                                executionCount={execCount}
+                                                evaluatedValue={isActive ? activeEvaluatedValue : undefined}
+                                                onSelect={handleNodeSelect}
+                                                onHover={handleNodeHover}
+                                            />
+                                        );
+                                    })}
                                 </g>
                             </g>
                         );
                     })}
                 </g>
             </svg>
+
+            {/* Minimap Overlay */}
+            {showMinimap && (
+                <FlowChartMinimap
+                    components={components}
+                    positions={positions}
+                    viewTransform={viewTransform}
+                    svgDimensions={svgDimensions}
+                    onNavigate={handleMinimapNavigate}
+                />
+            )}
+
+            {/* Hover Tooltip / Detail Popover */}
+            {hoveredNode && tooltipPos && (
+                <div
+                    style={{
+                        position: 'absolute',
+                        left: tooltipPos.x,
+                        top: tooltipPos.y,
+                        pointerEvents: 'none',
+                        zIndex: 40,
+                    }}
+                >
+                    <FlowChartNodeTooltip
+                        node={hoveredNode}
+                        executionCount={hoveredNode.lineNumber > 0 ? (nodeExecutionStats.get(hoveredNode.lineNumber) || 0) : 0}
+                        stepIndex={currentStepIndex}
+                    />
+                </div>
+            )}
         </div>
     );
 }

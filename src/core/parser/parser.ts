@@ -237,28 +237,62 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
     let previousNodeId = startNode.id;
     const codeString = code;
 
+    // Helper to extract function call identifiers from an AST node
+    function extractFunctionCalls(astNode: t.Node | undefined | null): string[] {
+        if (!astNode) return [];
+        const calls: string[] = [];
+        function traverse(node: any) {
+            if (!node || typeof node !== 'object') return;
+            if (t.isCallExpression(node)) {
+                if (t.isIdentifier(node.callee)) {
+                    calls.push(node.callee.name);
+                } else if (t.isMemberExpression(node.callee) && t.isIdentifier(node.callee.property)) {
+                    calls.push(node.callee.property.name);
+                }
+            }
+            for (const key of Object.keys(node)) {
+                if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments') continue;
+                const child = node[key];
+                if (Array.isArray(child)) {
+                    child.forEach(c => traverse(c));
+                } else if (child && typeof child === 'object') {
+                    traverse(child);
+                }
+            }
+        }
+        traverse(astNode);
+        return calls;
+    }
+
     // Track function declarations to process their bodies
-    const functionBodies: { funcNode: FlowNode; body: t.Statement[] }[] = [];
+    const functionBodies: { funcNode: FlowNode; body: t.Statement[]; funcName: string; isRecursive: boolean }[] = [];
     const functionMap = new Map<string, FlowNode>();
 
     // Process program body
     ast.program.body.forEach((statement) => {
         if (t.isFunctionDeclaration(statement) && statement.id) {
+            const funcName = statement.id.name;
+            const bodyStmts = t.isBlockStatement(statement.body) ? statement.body.body : [];
+            const callsInFunc = bodyStmts.flatMap(s => extractFunctionCalls(s));
+            const isRecursive = callsInFunc.includes(funcName);
+
             // Create function entry node
             const funcNode: FlowNode = {
                 id: generateNodeId(),
                 type: 'function',
-                label: language === 'python' ? `def ${statement.id.name}()` : `function ${statement.id.name}()`,
+                label: language === 'python'
+                    ? `def ${funcName}()${isRecursive ? ' 🔁' : ''}`
+                    : `function ${funcName}()${isRecursive ? ' 🔁' : ''}`,
                 code: getCodeForNode(statement, codeString),
                 lineNumber: statement.loc?.start.line || 0,
                 endLineNumber: statement.loc?.end.line || 0,
             };
             nodes.push(funcNode);
-            functionMap.set(statement.id.name, funcNode);
+            functionMap.set(funcName, funcNode);
 
             // Store for later processing
             if (t.isBlockStatement(statement.body)) {
-                functionBodies.push({ funcNode, body: statement.body.body });
+                functionBodies.push({ funcNode, body: statement.body.body, funcName, isRecursive });
             }
             return;
         }
@@ -270,12 +304,13 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                 if (t.isClassMethod(member) && t.isIdentifier(member.key)) {
                     const methodName = member.key.name;
                     const isConstructor = methodName === 'constructor';
+                    const memberBodyStmts = t.isBlockStatement(member.body) ? member.body.body : [];
+                    const callsInMethod = memberBodyStmts.flatMap(s => extractFunctionCalls(s));
+                    const isRecursive = callsInMethod.includes(methodName);
 
-                    const nodeLabel = isConstructor ? `new ${className}()` : `${className}.${methodName}()`;
-                    // For constructor, map class name to this node (so 'new ClassName()' links here)
-                    // For methods, map method name (so 'obj.method()' links here)
-                    // Note: This has collision issues if multiple classes have same method name,
-                    // but simple DSA examples usually don't overlap uniquely naming-wise or it's acceptable limitation.
+                    const nodeLabel = isConstructor
+                        ? `new ${className}()`
+                        : `${className}.${methodName}()${isRecursive ? ' 🔁' : ''}`;
                     const mapKey = isConstructor ? className : `${className}.${methodName}`;
 
                     const methodNode: FlowNode = {
@@ -288,10 +323,11 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                     };
                     nodes.push(methodNode);
                     functionMap.set(mapKey, methodNode);
+                    functionMap.set(methodName, methodNode);
 
                     // Store for later processing
                     if (t.isBlockStatement(member.body)) {
-                        functionBodies.push({ funcNode: methodNode, body: member.body.body });
+                        functionBodies.push({ funcNode: methodNode, body: member.body.body, funcName: methodName, isRecursive });
                     }
                 }
             });
@@ -305,6 +341,21 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                 source: previousNodeId,
                 target: flowNode.id,
                 type: 'normal',
+            });
+
+            // Check if this statement calls any declared function -> create call edge
+            const calledFuncs = extractFunctionCalls(statement);
+            calledFuncs.forEach(cf => {
+                if (functionMap.has(cf)) {
+                    const targetFunc = functionMap.get(cf)!;
+                    edges.push({
+                        id: `edge_call_${flowNode.id}_${targetFunc.id}`,
+                        source: flowNode.id,
+                        target: targetFunc.id,
+                        type: 'call',
+                        label: 'call',
+                    });
+                }
             });
 
             // Get the last node in any sub-structure
@@ -321,8 +372,16 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
         type: 'normal',
     });
 
+    // Helper to check if text contains a call to funcName
+    function containsFunctionCall(text: string | undefined | null, funcName: string): boolean {
+        if (!text || !funcName) return false;
+        const escaped = funcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(`\\b${escaped}\\s*\\(`, 'i');
+        return regex.test(text);
+    }
+
     // Now process function bodies
-    functionBodies.forEach(({ funcNode, body }) => {
+    functionBodies.forEach(({ funcNode, body, funcName, isRecursive }) => {
         const startNodeIdx = nodes.length;
         let prevId = funcNode.id;
 
@@ -339,6 +398,21 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                     });
                 }
                 prevId = getLastNodeId(stmtNode, nodes, edges);
+
+                // Check if this statement calls any other declared function -> create call edge
+                const calledFuncs = extractFunctionCalls(stmt);
+                calledFuncs.forEach(cf => {
+                    if (cf !== funcName && functionMap.has(cf)) {
+                        const targetFunc = functionMap.get(cf)!;
+                        edges.push({
+                            id: `edge_call_${stmtNode.id}_${targetFunc.id}`,
+                            source: stmtNode.id,
+                            target: targetFunc.id,
+                            type: 'call',
+                            label: 'call',
+                        });
+                    }
+                });
             }
         });
 
@@ -362,16 +436,57 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
             });
         }
 
-        // Connect ALL return nodes within this function to the end node
+        // Connect return nodes:
+        // If a return node contains a recursive call to the function name, direct its arrow back to funcNode.
+        // Otherwise, direct its arrow to the function End node.
         const endNodeIdx = nodes.length;
+        const handledRecursiveNodeIds = new Set<string>();
+
         for (let i = startNodeIdx; i < endNodeIdx; i++) {
-            if (nodes[i].type === 'return') {
-                edges.push({
-                    id: `edge_return_${nodes[i].id}_${funcEndNode.id}`,
-                    source: nodes[i].id,
-                    target: funcEndNode.id,
-                    type: 'normal',
-                });
+            const node = nodes[i];
+            if (node.type === 'return') {
+                const hasRecursiveCall = isRecursive && funcName && (
+                    containsFunctionCall(node.code, funcName) ||
+                    containsFunctionCall(node.label, funcName) ||
+                    (node.code && node.code.includes(`${funcName}(`)) ||
+                    (node.code && node.code.includes(`${funcName} (`))
+                );
+
+                if (hasRecursiveCall) {
+                    edges.push({
+                        id: `edge_recurse_${node.id}_${funcNode.id}`,
+                        source: node.id,
+                        target: funcNode.id,
+                        type: 'recursive',
+                        label: 'recurse',
+                    });
+                    handledRecursiveNodeIds.add(node.id);
+                } else {
+                    edges.push({
+                        id: `edge_return_${node.id}_${funcEndNode.id}`,
+                        source: node.id,
+                        target: funcEndNode.id,
+                        type: 'normal',
+                    });
+                }
+            }
+        }
+
+        // Detect and link any OTHER recursive calls (non-return statements) back to funcNode
+        if (isRecursive && funcName) {
+            for (let i = startNodeIdx; i < endNodeIdx; i++) {
+                const node = nodes[i];
+                if (node.id === funcNode.id || node.id === funcEndNode.id) continue;
+                if (handledRecursiveNodeIds.has(node.id)) continue;
+                if (containsFunctionCall(node.code, funcName) || containsFunctionCall(node.label, funcName)) {
+                    edges.push({
+                        id: `edge_recurse_${node.id}_${funcNode.id}`,
+                        source: node.id,
+                        target: funcNode.id,
+                        type: 'recursive',
+                        label: 'recurse',
+                    });
+                }
             }
         }
 

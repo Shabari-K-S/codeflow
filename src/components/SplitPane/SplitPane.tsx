@@ -59,6 +59,8 @@ export function SplitPane({
         }
     }, [sizes, persistKey]);
 
+    const [isDragging, setIsDragging] = useState(false);
+
     // Convert percentage to pixels
     const getContainerSize = useCallback(() => {
         if (!containerRef.current) return 0;
@@ -66,33 +68,6 @@ export function SplitPane({
             ? containerRef.current.offsetWidth
             : containerRef.current.offsetHeight;
     }, [direction]);
-
-    // Apply constraints
-    const applyConstraints = useCallback(
-        (newSizes: number[]) => {
-            const containerSize = getContainerSize();
-            if (!containerSize) return newSizes;
-
-            const result = [...newSizes];
-
-            for (let i = 0; i < result.length; i++) {
-                const pxSize = (result[i] / 100) * containerSize;
-                const minPx = minSizes?.[i] ?? 50;
-                const maxPx = maxSizes?.[i] ?? containerSize;
-
-                if (pxSize < minPx) {
-                    result[i] = (minPx / containerSize) * 100;
-                } else if (pxSize > maxPx) {
-                    result[i] = (maxPx / containerSize) * 100;
-                }
-            }
-
-            // Normalize to 100%
-            const total = result.reduce((a, b) => a + b, 0);
-            return result.map((s) => (s / total) * 100);
-        },
-        [getContainerSize, minSizes, maxSizes]
-    );
 
     // Handle mouse down on divider
     const handleMouseDown = useCallback(
@@ -103,6 +78,7 @@ export function SplitPane({
                 startPos: direction === 'horizontal' ? e.clientX : e.clientY,
                 startSizes: [...sizes],
             };
+            setIsDragging(true);
 
             document.body.style.cursor =
                 direction === 'horizontal' ? 'col-resize' : 'row-resize';
@@ -121,35 +97,51 @@ export function SplitPane({
             const delta = currentPos - startPos;
             const containerSize = getContainerSize();
 
-            if (!containerSize) return;
+            if (!containerSize || containerSize <= 0) return;
 
             const deltaPercent = (delta / containerSize) * 100;
+            const pairSum = startSizes[index] + startSizes[index + 1];
+
+            const minPxA = minSizes?.[index] ?? 80;
+            const minPercentA = Math.min((minPxA / containerSize) * 100, pairSum * 0.45);
+
+            const minPxB = minSizes?.[index + 1] ?? 80;
+            const minPercentB = Math.min((minPxB / containerSize) * 100, pairSum * 0.45);
+            
+            const maxPxA = maxSizes?.[index] ?? containerSize;
+            const maxPercentFromMaxA = (maxPxA / containerSize) * 100;
+            const maxPercentA = Math.min(pairSum - minPercentB, maxPercentFromMaxA);
+
+            const newA = Math.min(Math.max(startSizes[index] + deltaPercent, minPercentA), maxPercentA);
+            const newB = pairSum - newA;
 
             const newSizes = [...startSizes];
-            newSizes[index] = Math.max(0, startSizes[index] + deltaPercent);
-            newSizes[index + 1] = Math.max(0, startSizes[index + 1] - deltaPercent);
+            newSizes[index] = newA;
+            newSizes[index + 1] = newB;
 
-            const constrainedSizes = applyConstraints(newSizes);
-            setSizes(constrainedSizes);
-            onResize?.(constrainedSizes);
+            setSizes(newSizes);
+            onResize?.(newSizes);
         };
 
         const handleMouseUp = () => {
             if (dragRef.current) {
                 dragRef.current = null;
+                setIsDragging(false);
                 document.body.style.cursor = '';
                 document.body.style.userSelect = '';
             }
         };
 
-        document.addEventListener('mousemove', handleMouseMove);
-        document.addEventListener('mouseup', handleMouseUp);
+        if (isDragging) {
+            document.addEventListener('mousemove', handleMouseMove);
+            document.addEventListener('mouseup', handleMouseUp);
+        }
 
         return () => {
             document.removeEventListener('mousemove', handleMouseMove);
             document.removeEventListener('mouseup', handleMouseUp);
         };
-    }, [direction, getContainerSize, applyConstraints, onResize]);
+    }, [isDragging, direction, getContainerSize, minSizes, maxSizes, onResize]);
 
     // Handle double-click to reset
     const handleDoubleClick = useCallback(
@@ -178,21 +170,23 @@ export function SplitPane({
             if (delta !== 0) {
                 e.preventDefault();
                 const newSizes = [...sizes];
-                newSizes[index] = Math.max(0, sizes[index] + delta);
-                newSizes[index + 1] = Math.max(0, sizes[index + 1] - delta);
+                const pairSum = sizes[index] + sizes[index + 1];
+                const newA = Math.min(Math.max(sizes[index] + delta, pairSum * 0.1), pairSum * 0.9);
+                const newB = pairSum - newA;
+                newSizes[index] = newA;
+                newSizes[index + 1] = newB;
 
-                const constrainedSizes = applyConstraints(newSizes);
-                setSizes(constrainedSizes);
-                onResize?.(constrainedSizes);
+                setSizes(newSizes);
+                onResize?.(newSizes);
             }
         },
-        [direction, sizes, applyConstraints, onResize]
+        [direction, sizes, onResize]
     );
 
     return (
         <div
             ref={containerRef}
-            className={`split-pane split-pane--${direction}`}
+            className={`split-pane split-pane--${direction} ${isDragging ? 'split-pane--dragging' : ''}`}
         >
             {children.map((child, i) => (
                 <div key={i} className="split-pane__wrapper">
