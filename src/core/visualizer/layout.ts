@@ -152,6 +152,13 @@ export function removeMergeNodes(nodes: FlowNode[], edges: FlowEdge[]): { nodes:
 // Robust Layout: Internal Component Layout (Dagre)
 import dagre from 'dagre';
 
+function calculateNodeWidth(node: FlowNode): number {
+    if (node.type === 'start' || node.type === 'end') return 120;
+    const labelStr = node.label || node.code || '';
+    const estWidth = Math.ceil(labelStr.length * 8.2) + 52;
+    return Math.max(160, Math.min(360, estWidth));
+}
+
 export function layoutComponent(nodes: FlowNode[], edges: FlowEdge[]): LayoutNode[] {
     if (nodes.length === 0) return [];
 
@@ -167,10 +174,11 @@ export function layoutComponent(nodes: FlowNode[], edges: FlowEdge[]): LayoutNod
     });
     g.setDefaultEdgeLabel(() => ({}));
 
-    // Add nodes
+    // Add nodes with dynamic widths
     nodes.forEach(node => {
+        const w = calculateNodeWidth(node);
         g.setNode(node.id, {
-            width: NODE_WIDTH,
+            width: w,
             height: NODE_HEIGHT,
             label: node.label
         });
@@ -236,11 +244,11 @@ export function identifyComponents(inputNodes: FlowNode[], inputEdges: FlowEdge[
     // Remove merge nodes
     const { nodes, edges } = removeMergeNodes(inputNodes, inputEdges);
 
-    // 1. Group nodes into "Scopes" (ignoring calls)
+    // 1. Group nodes into "Scopes" (ignoring calls, recursions, and returns)
     const neighbors = new Map<string, string[]>();
     nodes.forEach(n => neighbors.set(n.id, []));
     edges.forEach(e => {
-        if (e.type !== 'call' && e.type !== 'recursive') {
+        if (e.type !== 'call' && e.type !== 'recursive' && e.type !== 'return') {
             neighbors.get(e.source)?.push(e.target);
             neighbors.get(e.target)?.push(e.source);
         }
@@ -282,8 +290,8 @@ export function identifyComponents(inputNodes: FlowNode[], inputEdges: FlowEdge[
     });
 
     let currentOffsetX = 0;
-    // Dynamic padding: Reduced significanty
-    const padding = 100;
+    // Spacing between component scope boxes
+    const padding = 140;
 
     components.forEach(componentIds => {
         const componentNodes = nodes.filter(n => componentIds.includes(n.id));
@@ -359,27 +367,176 @@ function determineTitle(nodes: FlowNode[]): string {
 }
 
 
+// Helper: Build SVG Path from Orthogonal Points with Quadratic Rounded Corners
+export function buildOrthogonalSvgPath(points: { x: number; y: number }[], r = 8): string {
+    if (points.length < 2) return '';
+    if (points.length === 2) {
+        const p0 = points[0];
+        const p1 = points[1];
+        if (Math.abs(p0.x - p1.x) > 2 && Math.abs(p0.y - p1.y) > 2) {
+            const midY = (p0.y + p1.y) / 2;
+            const midPoints = [
+                p0,
+                { x: p0.x, y: midY },
+                { x: p1.x, y: midY },
+                p1
+            ];
+            return buildOrthogonalSvgPath(midPoints, r);
+        }
+        return `M ${p0.x} ${p0.y} L ${p1.x} ${p1.y}`;
+    }
+
+    let d = `M ${points[0].x} ${points[0].y}`;
+
+    for (let i = 1; i < points.length - 1; i++) {
+        const prev = points[i - 1];
+        const curr = points[i];
+        const next = points[i + 1];
+
+        const dx1 = curr.x - prev.x;
+        const dy1 = curr.y - prev.y;
+        const len1 = Math.hypot(dx1, dy1);
+
+        const dx2 = next.x - curr.x;
+        const dy2 = next.y - curr.y;
+        const len2 = Math.hypot(dx2, dy2);
+
+        if (len1 < 1 || len2 < 1) {
+            d += ` L ${curr.x} ${curr.y}`;
+            continue;
+        }
+
+        const cornerR = Math.min(r, len1 / 2, len2 / 2);
+
+        const startCornerX = curr.x - (dx1 / len1) * cornerR;
+        const startCornerY = curr.y - (dy1 / len1) * cornerR;
+
+        const endCornerX = curr.x + (dx2 / len2) * cornerR;
+        const endCornerY = curr.y + (dy2 / len2) * cornerR;
+
+        d += ` L ${startCornerX} ${startCornerY}`;
+        d += ` Q ${curr.x} ${curr.y}, ${endCornerX} ${endCornerY}`;
+    }
+
+    const last = points[points.length - 1];
+    d += ` L ${last.x} ${last.y}`;
+
+    return d;
+}
+
+// Helper: Convert arbitrary points (e.g. Dagre) to strictly orthogonal segments
+export function orthogonalizePoints(points: { x: number; y: number }[]): { x: number; y: number }[] {
+    if (points.length < 2) return points;
+
+    const result: { x: number; y: number }[] = [points[0]];
+
+    for (let i = 1; i < points.length; i++) {
+        const prev = result[result.length - 1];
+        const curr = points[i];
+
+        const dx = curr.x - prev.x;
+        const dy = curr.y - prev.y;
+
+        if (Math.abs(dx) <= 2) {
+            result.push({ x: prev.x, y: curr.y });
+        } else if (Math.abs(dy) <= 2) {
+            result.push({ x: curr.x, y: prev.y });
+        } else {
+            const midY = (prev.y + curr.y) / 2;
+            result.push({ x: prev.x, y: midY });
+            result.push({ x: curr.x, y: midY });
+            result.push({ x: curr.x, y: curr.y });
+        }
+    }
+
+    return result;
+}
+
 // Generate Edge Path
 export function generateEdgePath(
     source: LayoutNode,
     target: LayoutNode,
-    edgePoints?: { x: number, y: number }[] // Optional points from Dagre
+    edgePoints?: { x: number, y: number }[], // Optional points from Dagre
+    compNodes?: LayoutNode[],
+    edgeType?: string,
+    staggerIndex: number = 0
 ): string {
-    // --- CASE 0: Internal Edges using Dagre Points ---
-    if (edgePoints && edgePoints.length > 0) {
-        let path = `M ${edgePoints[0].x} ${edgePoints[0].y}`;
+    const isLoopOrRecurse = edgeType === 'loop-back' || edgeType === 'recursive' || target.y <= source.y + 10;
 
-        if (edgePoints.length === 2) {
-            path += ` L ${edgePoints[1].x} ${edgePoints[1].y}`;
-        } else {
-            for (let i = 1; i < edgePoints.length; i++) {
-                path += ` L ${edgePoints[i].x} ${edgePoints[i].y}`;
-            }
+    // --- CASE 1: Loop-back or Recursive Edges -> Orthogonal Side Clearance Channel ---
+    if (isLoopOrRecurse) {
+        const minY = Math.min(source.y, target.y);
+        const maxY = Math.max(source.y, target.y);
+        let maxRight = Math.max(source.x + source.width / 2, target.x + target.width / 2);
+
+        if (compNodes && compNodes.length > 0) {
+            compNodes.forEach(n => {
+                if (n.y >= minY - 20 && n.y <= maxY + 20) {
+                    maxRight = Math.max(maxRight, n.x + n.width / 2);
+                }
+            });
         }
-        return path;
+
+        const sideX = maxRight + 36 + (staggerIndex * 24);
+        const startX = source.x + source.width / 2;
+        const startY = source.y;
+        const endX = target.x + target.width / 2;
+        const endY = target.y;
+
+        const pts = [
+            { x: startX, y: startY },
+            { x: sideX, y: startY },
+            { x: sideX, y: endY },
+            { x: endX, y: endY }
+        ];
+
+        return buildOrthogonalSvgPath(pts, 8);
     }
 
-    // --- FALLBACK: Standard / Manual Routing ---
+    // --- CASE 2: Decision Node Branches ("true" / "false") ---
+    if (source.type === 'decision' || edgeType === 'true' || edgeType === 'false') {
+        if (edgeType === 'false') {
+            const startX = source.x + source.width / 2;
+            const startY = source.y;
+            const clearX = Math.max(source.x + source.width / 2 + 32, target.x);
+            const endX = target.x;
+            const endY = target.y - target.height / 2;
+
+            const pts = [
+                { x: startX, y: startY },
+                { x: clearX, y: startY },
+                { x: clearX, y: endY },
+                { x: endX, y: endY }
+            ];
+            return buildOrthogonalSvgPath(pts, 8);
+        } else if (edgeType === 'true') {
+            const startX = source.x;
+            const startY = source.y + source.height / 2;
+            const endX = target.x;
+            const endY = target.y - target.height / 2;
+
+            if (Math.abs(startX - endX) < 4) {
+                return `M ${startX} ${startY} L ${endX} ${endY}`;
+            }
+
+            const midY = (startY + endY) / 2;
+            const pts = [
+                { x: startX, y: startY },
+                { x: startX, y: midY },
+                { x: endX, y: midY },
+                { x: endX, y: endY }
+            ];
+            return buildOrthogonalSvgPath(pts, 8);
+        }
+    }
+
+    // --- CASE 3: Internal Edges using Dagre Points ---
+    if (edgePoints && edgePoints.length > 0) {
+        const orthPoints = orthogonalizePoints(edgePoints);
+        return buildOrthogonalSvgPath(orthPoints, 8);
+    }
+
+    // --- CASE 4: Standard Fallback ---
     return generateEdgePathLegacy(source, target);
 }
 
@@ -388,98 +545,124 @@ function generateEdgePathLegacy(
     source: LayoutNode,
     target: LayoutNode
 ): string {
-    const sourceBottom = { x: source.x, y: source.y + source.height / 2 };
-    const targetTop = { x: target.x, y: target.y - target.height / 2 };
+    const startX = source.x;
+    const startY = source.y + source.height / 2;
+    const endX = target.x;
+    const endY = target.y - target.height / 2;
 
-    // Target is above source (looping back or recursive edge)
-    if (target.y <= source.y + 10) {
-        const loopX = Math.max(source.x + source.width / 2, target.x + target.width / 2) + 36;
-        const r = 8;
-        return `M ${source.x + source.width / 2} ${source.y}
-                L ${loopX - r} ${source.y}
-                Q ${loopX} ${source.y}, ${loopX} ${source.y - r}
-                L ${loopX} ${target.y + r}
-                Q ${loopX} ${target.y}, ${loopX - r} ${target.y}
-                L ${target.x + target.width / 2} ${target.y}`;
+    if (Math.abs(startX - endX) < 4) {
+        return `M ${startX} ${startY} L ${endX} ${endY}`;
     }
 
-    const dx = target.x - source.x;
+    const midY = (startY + endY) / 2;
+    const pts = [
+        { x: startX, y: startY },
+        { x: startX, y: midY },
+        { x: endX, y: midY },
+        { x: endX, y: endY }
+    ];
 
-    // Quick straight line for simple vertical cases
-    if (Math.abs(dx) < 4) {
-        return `M ${sourceBottom.x} ${sourceBottom.y} L ${targetTop.x} ${targetTop.y}`;
-    }
-
-    // Standard Z-Shape
-    const r = 10;
-    const midY = (sourceBottom.y + targetTop.y) / 2;
-    const signX = target.x > source.x ? 1 : -1;
-
-    return `M ${sourceBottom.x} ${sourceBottom.y}
-            L ${sourceBottom.x} ${midY - r}
-            Q ${sourceBottom.x} ${midY}, ${sourceBottom.x + r * signX} ${midY}
-            L ${targetTop.x - r * signX} ${midY}
-            Q ${targetTop.x} ${midY}, ${targetTop.x} ${midY + r}
-            L ${targetTop.x} ${targetTop.y}`;
+    return buildOrthogonalSvgPath(pts, 8);
 }
 
-// Dedicated clean routing for cross-component edges (e.g., function calls between Main and Function scopes)
+// Dedicated clean orthogonal routing for cross-component edges (e.g. function calls & returns between Main and Function scopes)
 export function generateCrossComponentEdgePath(
     source: { x: number; y: number; width: number; height: number },
-    target: { x: number; y: number; width: number; height: number }
+    target: { x: number; y: number; width: number; height: number },
+    edgeType?: string,
+    staggerIndex: number = 0
 ): { path: string; labelX: number; labelY: number } {
     const sourceRight = source.x + source.width / 2;
     const sourceLeft = source.x - source.width / 2;
     const targetRight = target.x + target.width / 2;
     const targetLeft = target.x - target.width / 2;
 
-    let startX: number;
-    let startY = source.y;
-    let endX: number;
-    let endY = target.y;
+    const isCall = edgeType === 'call';
+    const isReturn = edgeType === 'return';
 
-    // Target is significantly to the right of source
-    if (targetLeft >= sourceRight - 40) {
-        startX = sourceRight;
-        endX = targetLeft;
-        const dx = Math.max(50, (endX - startX) * 0.45);
-        const path = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
-        const labelX = (startX + endX) / 2;
-        const labelY = (startY + endY) / 2;
+    // Calculate vertical offset for target connection point to prevent horizontal segment overlaps
+    const yOffsetDirection = (staggerIndex % 2 === 0 ? 1 : -1);
+    const yOffsetMagnitude = Math.floor((staggerIndex + 1) / 2) * 16;
+    const targetYOffset = yOffsetDirection * yOffsetMagnitude;
+
+    // Target is to the right of source (e.g. Call from Main to Function scope)
+    if (targetLeft >= sourceRight - 60 || isCall) {
+        const startX = sourceRight;
+        const startY = source.y;
+        const endX = targetLeft;
+        const endY = target.y + targetYOffset;
+
+        const midX = (startX + endX) / 2 + 12 + (staggerIndex * 24);
+        const pts = [
+            { x: startX, y: startY },
+            { x: midX, y: startY },
+            { x: midX, y: endY },
+            { x: endX, y: endY }
+        ];
+
+        const path = buildOrthogonalSvgPath(pts, 8);
+        const labelX = Math.min(startX + 30, midX - 10);
+        const labelY = startY;
         return { path, labelX, labelY };
     }
 
-    // Target is significantly to the left of source
-    if (sourceLeft >= targetRight - 40) {
-        startX = sourceLeft;
-        endX = targetRight;
-        const dx = Math.max(50, (startX - endX) * 0.45);
-        const path = `M ${startX} ${startY} C ${startX - dx} ${startY}, ${endX + dx} ${endY}, ${endX} ${endY}`;
-        const labelX = (startX + endX) / 2;
-        const labelY = (startY + endY) / 2;
+    // Target is to the left of source (e.g. Return from Function scope back to Main)
+    if (sourceLeft >= targetRight - 60 || isReturn) {
+        const startX = sourceLeft;
+        const startY = source.y;
+        const endX = targetRight;
+        const endY = target.y + targetYOffset;
+
+        const midX = (startX + endX) / 2 - 12 - (staggerIndex * 24);
+        const pts = [
+            { x: startX, y: startY },
+            { x: midX, y: startY },
+            { x: midX, y: endY },
+            { x: endX, y: endY }
+        ];
+
+        const path = buildOrthogonalSvgPath(pts, 8);
+        const labelX = Math.max(startX - 30, midX + 10);
+        const labelY = startY;
         return { path, labelX, labelY };
     }
 
-    // Target is mostly vertical relative to source
-    if (target.y > source.y) {
-        startX = source.x;
-        startY = source.y + source.height / 2;
-        endX = target.x;
-        endY = target.y - target.height / 2;
-        const dy = Math.max(40, (endY - startY) * 0.45);
-        const path = `M ${startX} ${startY} C ${startX} ${startY + dy}, ${endX} ${endY - dy}, ${endX} ${endY}`;
+    // Vertical stacking cross-component
+    if (target.y >= source.y) {
+        const startX = source.x;
+        const startY = source.y + source.height / 2;
+        const endX = target.x;
+        const endY = target.y - target.height / 2;
+
+        const midY = (startY + endY) / 2 + (staggerIndex * 16);
+        const pts = [
+            { x: startX, y: startY },
+            { x: startX, y: midY },
+            { x: endX, y: midY },
+            { x: endX, y: endY }
+        ];
+
+        const path = buildOrthogonalSvgPath(pts, 8);
         const labelX = (startX + endX) / 2;
-        const labelY = (startY + endY) / 2;
+        const labelY = midY;
         return { path, labelX, labelY };
     } else {
-        startX = source.x;
-        startY = source.y - source.height / 2;
-        endX = target.x;
-        endY = target.y + target.height / 2;
-        const dy = Math.max(40, (startY - endY) * 0.45);
-        const path = `M ${startX} ${startY} C ${startX} ${startY - dy}, ${endX} ${endY + dy}, ${endX} ${endY}`;
+        const startX = source.x;
+        const startY = source.y - source.height / 2;
+        const endX = target.x;
+        const endY = target.y + target.height / 2;
+
+        const midY = (startY + endY) / 2 - (staggerIndex * 16);
+        const pts = [
+            { x: startX, y: startY },
+            { x: startX, y: midY },
+            { x: endX, y: midY },
+            { x: endX, y: endY }
+        ];
+
+        const path = buildOrthogonalSvgPath(pts, 8);
         const labelX = (startX + endX) / 2;
-        const labelY = (startY + endY) / 2;
+        const labelY = midY;
         return { path, labelX, labelY };
     }
 }

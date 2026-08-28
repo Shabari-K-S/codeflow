@@ -28,7 +28,7 @@ export interface FlowNode {
     height?: number;
 }
 
-export type FlowEdgeType = 'normal' | 'true' | 'false' | 'loop-back' | 'call' | 'recursive';
+export type FlowEdgeType = 'normal' | 'true' | 'false' | 'loop-back' | 'call' | 'recursive' | 'return';
 
 export interface FlowEdge {
     id: string;
@@ -125,11 +125,14 @@ export interface PlaybackSettings {
 
 // === Store Types ===
 
+export type FlowViewMode = 'all' | 'control' | 'calls' | 'mutations';
+
 export interface CodeFlowState {
     // Editor
     code: string;
     language: 'javascript' | 'python' | 'c' | 'java';
     breakpoints: Set<number>;
+    flowViewMode: FlowViewMode;
 
     // Parsing
     flowGraph: FlowGraph | null;
@@ -145,6 +148,7 @@ export interface CodeFlowState {
     setCode: (code: string) => void;
     setLanguage: (lang: 'javascript' | 'python' | 'c' | 'java') => void;
     toggleBreakpoint: (line: number) => void;
+    setFlowViewMode: (mode: FlowViewMode) => void;
 
     visualize: () => void;
     execute: () => void;

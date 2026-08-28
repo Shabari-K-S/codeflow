@@ -56,7 +56,7 @@ function getNodeLabel(node: t.Node, language: string = 'javascript', code: strin
         if (node.argument) {
             const arg = getCodeForNode(node.argument, code);
             // Truncate if too long
-            return `return ${arg.length > 20 ? arg.slice(0, 18) + '..' : arg}`;
+            return `return ${arg.length > 42 ? arg.slice(0, 40) + '…' : arg}`;
         }
         return 'return';
     }
@@ -416,31 +416,10 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
             }
         });
 
-        // Create function end node
-        const funcEndNode: FlowNode = {
-            id: generateNodeId(),
-            type: 'end',
-            label: 'End',
-            code: '',
-            lineNumber: funcNode.endLineNumber || 0,
-        };
-        nodes.push(funcEndNode);
-
-        // Connect last statement to function end (if it flows through)
-        if (canContinue(prevId, nodes)) {
-            edges.push({
-                id: `edge_${prevId}_${funcEndNode.id}`,
-                source: prevId,
-                target: funcEndNode.id,
-                type: 'normal',
-            });
-        }
-
-        // Connect return nodes:
-        // If a return node contains a recursive call to the function name, direct its arrow back to funcNode.
-        // Otherwise, direct its arrow to the function End node.
+        // Connect return nodes & determine exit nodes for this function
         const endNodeIdx = nodes.length;
         const handledRecursiveNodeIds = new Set<string>();
+        const funcExitNodes: string[] = [];
 
         for (let i = startNodeIdx; i < endNodeIdx; i++) {
             const node = nodes[i];
@@ -462,21 +441,41 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                     });
                     handledRecursiveNodeIds.add(node.id);
                 } else {
-                    edges.push({
-                        id: `edge_return_${node.id}_${funcEndNode.id}`,
-                        source: node.id,
-                        target: funcEndNode.id,
-                        type: 'normal',
-                    });
+                    funcExitNodes.push(node.id);
                 }
             }
         }
+
+        // Only connect last statement if there are NO explicit return statements in the function body
+        if (funcExitNodes.length === 0 && canContinue(prevId, nodes) && prevId !== funcNode.id) {
+            const prevNode = nodes.find(n => n.id === prevId);
+            if (prevNode && prevNode.type !== 'decision') {
+                funcExitNodes.push(prevId);
+            }
+        }
+
+        // Connect return edges from function exit nodes back to calling statements
+        const callEdges = edges.filter(e => e.target === funcNode.id && e.type === 'call');
+        callEdges.forEach(callEdge => {
+            funcExitNodes.forEach(exitNodeId => {
+                const returnEdgeId = `edge_return_${exitNodeId}_${callEdge.source}`;
+                if (!edges.some(e => e.id === returnEdgeId)) {
+                    edges.push({
+                        id: returnEdgeId,
+                        source: exitNodeId,
+                        target: callEdge.source,
+                        type: 'return',
+                        label: 'return',
+                    });
+                }
+            });
+        });
 
         // Detect and link any OTHER recursive calls (non-return statements) back to funcNode
         if (isRecursive && funcName) {
             for (let i = startNodeIdx; i < endNodeIdx; i++) {
                 const node = nodes[i];
-                if (node.id === funcNode.id || node.id === funcEndNode.id) continue;
+                if (node.id === funcNode.id) continue;
                 if (handledRecursiveNodeIds.has(node.id)) continue;
                 if (containsFunctionCall(node.code, funcName) || containsFunctionCall(node.label, funcName)) {
                     edges.push({
@@ -489,8 +488,35 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
                 }
             }
         }
+    });
 
-        funcNode.children = [funcEndNode.id];
+    // Global pass: Ensure ALL nodes calling any declared function have call and return edges
+    nodes.forEach(node => {
+        if (node.type === 'start' || node.type === 'end' || node.type === 'function') return;
+        functionMap.forEach((targetFunc, funcName) => {
+            if (targetFunc.id === node.id) return;
+            // Skip if node is inside targetFunc itself (recursive calls are handled separately with type: 'recursive')
+            const targetStart = targetFunc.lineNumber ?? 0;
+            const targetEnd = targetFunc.endLineNumber ?? 0;
+            if (targetStart > 0 && targetEnd > 0 &&
+                node.lineNumber >= targetStart && node.lineNumber <= targetEnd) {
+                return;
+            }
+
+            const hasCall = containsFunctionCall(node.code, funcName) || containsFunctionCall(node.label, funcName);
+            if (hasCall) {
+                const callEdgeId = `edge_call_${node.id}_${targetFunc.id}`;
+                if (!edges.some(e => e.source === node.id && e.target === targetFunc.id && e.type === 'call')) {
+                    edges.push({
+                        id: callEdgeId,
+                        source: node.id,
+                        target: targetFunc.id,
+                        type: 'call',
+                        label: 'call',
+                    });
+                }
+            }
+        });
     });
 
     // Post-process: remove useless merge nodes (only 1 incoming, 1 outgoing non-recursive edge)
@@ -510,9 +536,9 @@ function removeUselessMergeNodes(nodes: FlowNode[], edges: FlowEdge[]): { nodes:
     const passthroughNodes = nodes.filter(n => n.label === 'merge');
 
     for (const passNode of passthroughNodes) {
-        // Count incoming and outgoing edges (exclude recursive/call edges which are informational)
-        const incoming = edges.filter(e => e.target === passNode.id && e.type !== 'recursive' && e.type !== 'call');
-        const outgoing = edges.filter(e => e.source === passNode.id && e.type !== 'recursive' && e.type !== 'call');
+        // Count incoming and outgoing edges (exclude recursive/call/return edges which are informational)
+        const incoming = edges.filter(e => e.target === passNode.id && e.type !== 'recursive' && e.type !== 'call' && e.type !== 'return');
+        const outgoing = edges.filter(e => e.source === passNode.id && e.type !== 'recursive' && e.type !== 'call' && e.type !== 'return');
 
         // If passthrough node is just a passthrough (1 in, 1 out) or (1 in, 0 out), remove it
         if (incoming.length === 1 && outgoing.length <= 1) {

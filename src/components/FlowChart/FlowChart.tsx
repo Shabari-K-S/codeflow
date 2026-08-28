@@ -13,7 +13,7 @@ import { FlowChartNodeTooltip } from './FlowChartNodeTooltip';
 import { formatValuePretty } from '../../utils/visualizerHelpers';
 
 export function FlowChart() {
-    const { flowGraph, trace, currentStepIndex, playbackState, jumpToStep } = useStore();
+    const { flowGraph, trace, currentStepIndex, playbackState, jumpToStep, flowViewMode, setFlowViewMode } = useStore();
 
     // State for component positions: { [componentId]: {x, y} }
     const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -89,20 +89,14 @@ export function FlowChart() {
         return undefined;
     }, [currentStep, currentStepIndex, trace]);
 
-    // Initialize and Update positions when components change
+    // Reset component drag positions whenever flowGraph/components change
     useEffect(() => {
-        setPositions(prev => {
-            const newPositions = { ...prev };
-            let hasChanges = false;
-            components.forEach(comp => {
-                if (!newPositions[comp.id]) {
-                    newPositions[comp.id] = { x: comp.x, y: comp.y };
-                    hasChanges = true;
-                }
-            });
-            return hasChanges ? newPositions : prev;
+        const freshPositions: Record<string, { x: number; y: number }> = {};
+        components.forEach(comp => {
+            freshPositions[comp.id] = { x: comp.x, y: comp.y };
         });
-    }, [components]);
+        setPositions(freshPositions);
+    }, [flowGraph, components]);
 
     // Track SVG size
     useEffect(() => {
@@ -143,8 +137,14 @@ export function FlowChart() {
                     if (event.button !== 0) return false;
 
                     const target = event.target as HTMLElement | SVGElement | null;
-                    // If dragging a component handle, let d3.drag handle it
-                    if (target?.closest('.component-drag-handle')) return false;
+                    // Ignore component drag handles or backdrop clicks for zoom/pan
+                    if (
+                        target?.closest('.component-drag-handle') ||
+                        target?.closest('.component-backdrop') ||
+                        target?.closest('.flowchart-component')
+                    ) {
+                        return false;
+                    }
                     // Ignore toolbar/controls/minimap clicks
                     if (
                         target?.closest('button') ||
@@ -214,37 +214,68 @@ export function FlowChart() {
         }
     }, [components, flowGraph]);
 
-    // Drag Logic for Component Handles
+    // Drag Logic for Component Scopes using smooth window-level Pointer Events
+    const [draggingCompId, setDraggingCompId] = useState<string | null>(null);
+    const dragRef = useRef<{
+        compId: string;
+        startClientX: number;
+        startClientY: number;
+        startCompX: number;
+        startCompY: number;
+    } | null>(null);
+
+    const handleComponentPointerDown = useCallback((e: React.PointerEvent, compId: string) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+
+        setSelectedComponentId(compId);
+        setDraggingCompId(compId);
+
+        const comp = components.find(c => c.id === compId);
+        if (!comp) return;
+
+        const currentPos = positions[compId] || { x: comp.x, y: comp.y };
+
+        dragRef.current = {
+            compId,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startCompX: currentPos.x,
+            startCompY: currentPos.y,
+        };
+    }, [components, positions]);
+
     useEffect(() => {
-        if (!components.length || !svgRef.current) return;
+        if (!draggingCompId) return;
 
-        components.forEach(comp => {
-            const handle = d3.select<SVGGElement, unknown>(`#handle-${comp.id}`);
-            if (handle.empty()) return;
+        const onPointerMove = (e: PointerEvent) => {
+            if (!dragRef.current) return;
+            const { compId, startClientX, startClientY, startCompX, startCompY } = dragRef.current;
+            const k = viewTransform.k || 1;
+            const dx = (e.clientX - startClientX) / k;
+            const dy = (e.clientY - startClientY) / k;
 
-            const drag = d3.drag<SVGGElement, unknown>()
-                .on('start', (event) => {
-                    setSelectedComponentId(comp.id);
-                    d3.select(event.sourceEvent.target).style('cursor', 'grabbing');
-                })
-                .on('drag', (event) => {
-                    const currentTransform = svgRef.current ? d3.zoomTransform(svgRef.current) : d3.zoomIdentity;
-                    const k = currentTransform.k || 1;
-                    setPositions(prev => ({
-                        ...prev,
-                        [comp.id]: {
-                            x: (prev[comp.id]?.x ?? comp.x) + event.dx / k,
-                            y: (prev[comp.id]?.y ?? comp.y) + event.dy / k,
-                        }
-                    }));
-                })
-                .on('end', (event) => {
-                    d3.select(event.sourceEvent.target).style('cursor', 'grab');
-                });
+            setPositions(prev => ({
+                ...prev,
+                [compId]: {
+                    x: startCompX + dx,
+                    y: startCompY + dy,
+                }
+            }));
+        };
 
-            handle.call(drag);
-        });
-    }, [components]);
+        const onPointerUp = () => {
+            dragRef.current = null;
+            setDraggingCompId(null);
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        return () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+        };
+    }, [draggingCompId, viewTransform.k]);
 
     // Helper: Node Absolute Position
     const getNodeAbsPos = useCallback((nodeId: string) => {
@@ -422,6 +453,7 @@ export function FlowChart() {
                     autoFollow={autoFollow}
                     showMinimap={showMinimap}
                     searchQuery={searchQuery}
+                    viewMode={flowViewMode}
                     onZoomIn={handleZoomIn}
                     onZoomOut={handleZoomOut}
                     onResetZoom={handleResetZoom}
@@ -429,6 +461,7 @@ export function FlowChart() {
                     onToggleAutoFollow={() => setAutoFollow(!autoFollow)}
                     onToggleMinimap={() => setShowMinimap(!showMinimap)}
                     onSearchChange={setSearchQuery}
+                    onViewModeChange={setFlowViewMode}
                     onExportPNG={handleExportPNG}
                     onExportSVG={handleExportSVG}
                 />
@@ -476,6 +509,9 @@ export function FlowChart() {
                     <marker id="arrow-call" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
                         <path d="M0,0 L0,6 L7,3 z" fill="#a855f7" />
                     </marker>
+                    <marker id="arrow-return" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M0,0 L0,6 L7,3 z" fill="#06b6d4" />
+                    </marker>
 
                     <filter id="active-glow" x="-50%" y="-50%" width="200%" height="200%">
                         <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="blur1" />
@@ -504,7 +540,15 @@ export function FlowChart() {
                         components.forEach(c => c.edges.forEach(e => localEdgeIds.add(e.id)));
                         const globalEdges = flowGraph.edges.filter(e => !localEdgeIds.has(e.id));
 
-                        return globalEdges.map((edge) => {
+                        return globalEdges.map((edge, index) => {
+                            const isCall = edge.type === 'call';
+                            const isReturn = edge.type === 'return';
+
+                            // Control mode: Hide inter-function call/return pipes to focus strictly on control flow
+                            if (flowViewMode === 'control' && (isCall || isReturn)) {
+                                return null;
+                            }
+
                             const sourceInfo = getNodeAbsPos(edge.source);
                             const targetInfo = getNodeAbsPos(edge.target);
 
@@ -512,53 +556,58 @@ export function FlowChart() {
 
                             const sourceLayout = { ...sourceInfo.node, x: sourceInfo.x, y: sourceInfo.y };
                             const targetLayout = { ...targetInfo.node, x: targetInfo.x, y: targetInfo.y };
-                            const { path, labelX, labelY } = generateCrossComponentEdgePath(sourceLayout, targetLayout);
+                            const { path, labelX, labelY } = generateCrossComponentEdgePath(sourceLayout, targetLayout, edge.type, index);
 
-                            const isCall = edge.type === 'call';
-                            const isActive = sourceLayout.lineNumber === currentLine || targetLayout.lineNumber === currentLine;
-                            const strokeColor = isActive ? '#38bdf8' : isCall ? '#a855f7' : '#64748b';
-                            const markerEnd = isActive ? 'url(#arrow-active)' : isCall ? 'url(#arrow-call)' : 'url(#arrow)';
+                            const isActive = currentStepIndex >= 0 && currentLine > 0 && (isReturn ? sourceLayout.lineNumber === currentLine : (sourceLayout.lineNumber === currentLine || targetLayout.lineNumber === currentLine));
+                            const strokeColor = isActive ? '#38bdf8' : isCall ? '#a855f7' : isReturn ? '#06b6d4' : '#64748b';
+                            const markerEnd = isActive ? 'url(#arrow-active)' : isCall ? 'url(#arrow-call)' : isReturn ? 'url(#arrow-return)' : 'url(#arrow)';
+
+                            const opacity = (flowViewMode === 'calls' || isCall || isReturn || isActive) ? 1 : (flowViewMode === 'mutations' ? 0.3 : 0.85);
 
                             return (
-                                <g key={edge.id} className="global-edge">
+                                <g key={edge.id} className="global-edge" style={{ opacity }}>
                                     <path d={path} fill="none" stroke="#020617" strokeWidth={6} opacity={0.9} />
                                     <motion.path
                                         d={path}
                                         fill="none"
                                         stroke={strokeColor}
-                                        strokeWidth={isActive ? 2.5 : 1.8}
+                                        strokeWidth={isActive ? 3 : (flowViewMode === 'calls' ? 2.4 : 1.8)}
                                         strokeDasharray={isActive ? '6 4' : '4 4'}
                                         strokeLinecap="round"
                                         markerEnd={markerEnd}
                                         animate={isActive ? { strokeDashoffset: -20 } : { strokeDashoffset: 0 }}
                                         transition={isActive ? { duration: 1, repeat: Infinity, ease: 'linear' } : {}}
                                     />
-                                    {edge.label && (
-                                        <g transform={`translate(${labelX}, ${labelY})`}>
-                                            <rect
-                                                x="-20"
-                                                y="-8"
-                                                width="40"
-                                                height="16"
-                                                rx="4"
-                                                fill="#0f172a"
-                                                stroke="#a855f7"
-                                                strokeWidth="1"
-                                            />
-                                            <text
-                                                x="0"
-                                                y="0"
-                                                textAnchor="middle"
-                                                dominantBaseline="middle"
-                                                fill="#c084fc"
-                                                fontSize="9"
-                                                fontFamily="'JetBrains Mono', monospace"
-                                                fontWeight="600"
-                                            >
-                                                {edge.label}
-                                            </text>
-                                        </g>
-                                    )}
+                                    {edge.label && (() => {
+                                        const labelStr = String(edge.label);
+                                        const badgeW = Math.max(38, labelStr.length * 7.5 + 12);
+                                        return (
+                                            <g transform={`translate(${labelX}, ${labelY})`}>
+                                                <rect
+                                                    x={-badgeW / 2}
+                                                    y="-9"
+                                                    width={badgeW}
+                                                    height="18"
+                                                    rx="5"
+                                                    fill="#0f172a"
+                                                    stroke={isCall ? '#a855f7' : isReturn ? '#06b6d4' : '#64748b'}
+                                                    strokeWidth="1"
+                                                />
+                                                <text
+                                                    x="0"
+                                                    y="0"
+                                                    textAnchor="middle"
+                                                    dominantBaseline="middle"
+                                                    fill={isCall ? '#c084fc' : isReturn ? '#67e8f9' : '#94a3b8'}
+                                                    fontSize="9"
+                                                    fontFamily="'JetBrains Mono', monospace"
+                                                    fontWeight="600"
+                                                >
+                                                    {labelStr}
+                                                </text>
+                                            </g>
+                                        );
+                                    })()}
                                 </g>
                             );
                         });
@@ -581,6 +630,7 @@ export function FlowChart() {
                             >
                                 {/* Component Backdrop Container */}
                                 <rect
+                                    className="component-backdrop"
                                     x={-boxWidth / 2}
                                     y={-boxHeight / 2}
                                     width={boxWidth}
@@ -590,6 +640,8 @@ export function FlowChart() {
                                     strokeWidth={isSelected ? 1.5 : 1}
                                     strokeDasharray="6 4"
                                     rx="14"
+                                    style={{ cursor: draggingCompId === comp.id ? 'grabbing' : 'grab' }}
+                                    onPointerDown={(e) => handleComponentPointerDown(e, comp.id)}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         setSelectedComponentId(comp.id);
@@ -604,7 +656,8 @@ export function FlowChart() {
                                             id={`handle-${comp.id}`}
                                             className="component-drag-handle"
                                             transform={`translate(${-boxWidth / 2 + 16}, ${-boxHeight / 2 - 14})`}
-                                            style={{ cursor: 'grab' }}
+                                            style={{ cursor: draggingCompId === comp.id ? 'grabbing' : 'grab' }}
+                                            onPointerDown={(e) => handleComponentPointerDown(e, comp.id)}
                                             onClick={(e) => {
                                                 e.stopPropagation();
                                                 setSelectedComponentId(comp.id);
@@ -639,99 +692,134 @@ export function FlowChart() {
 
                                 {/* Internal Edges */}
                                 <g className="edges">
-                                    {comp.edges.map((edge) => {
-                                        const source = comp.nodes.find(n => n.id === edge.source);
-                                        const target = comp.nodes.find(n => n.id === edge.target);
-                                        if (!source || !target) return null;
+                                    {(() => {
+                                        const loopOrRecurseEdges = comp.edges.filter(e => {
+                                            const s = comp.nodes.find(n => n.id === e.source);
+                                            const t = comp.nodes.find(n => n.id === e.target);
+                                            return e.type === 'loop-back' || e.type === 'recursive' || (s && t && t.y <= s.y + 10);
+                                        });
 
-                                        const edgePoints = (edge as any).points;
-                                        const path = generateEdgePath(source, target, edgePoints);
-                                        const isActive = source.lineNumber === currentLine || target.lineNumber === currentLine;
+                                        return comp.edges.map((edge) => {
+                                            const source = comp.nodes.find(n => n.id === edge.source);
+                                            const target = comp.nodes.find(n => n.id === edge.target);
+                                            if (!source || !target) return null;
 
-                                        let strokeColor = '#475569';
-                                        let markerEnd = 'url(#arrow)';
-                                        let strokeDash = 'none';
+                                            const isCall = edge.type === 'call';
+                                            const isReturn = edge.type === 'return';
+                                            const isLoopOrRec = edge.type === 'loop-back' || edge.type === 'recursive' || target.y <= source.y + 10;
 
-                                        if (isActive) {
-                                            strokeColor = '#38bdf8';
-                                            markerEnd = 'url(#arrow-active)';
-                                            strokeDash = '6 4';
-                                        } else if (edge.type === 'true') {
-                                            strokeColor = '#10b981';
-                                            markerEnd = 'url(#arrow-true)';
-                                        } else if (edge.type === 'false') {
-                                            strokeColor = '#ef4444';
-                                            markerEnd = 'url(#arrow-false)';
-                                        } else if (edge.type === 'loop-back' || edge.type === 'recursive') {
-                                            strokeColor = '#f59e0b';
-                                            markerEnd = 'url(#arrow-loop)';
-                                            strokeDash = '5 3';
-                                        } else if (edge.type === 'call') {
-                                            strokeColor = '#a855f7';
-                                            markerEnd = 'url(#arrow-call)';
-                                            strokeDash = '5 3';
-                                        }
+                                            // Filter edges based on view mode
+                                            if (flowViewMode === 'control' && (isCall || isReturn)) {
+                                                return null;
+                                            }
 
-                                        let labelX = (source.x + target.x) / 2;
-                                        let labelY = (source.y + target.y) / 2;
+                                            const edgePoints = (edge as any).points;
+                                            const staggerIndex = Math.max(0, loopOrRecurseEdges.findIndex(e => e.id === edge.id));
+                                            const path = generateEdgePath(source, target, edgePoints, comp.nodes, edge.type, staggerIndex);
+                                            const isActive = currentStepIndex >= 0 && currentLine > 0 && (source.lineNumber === currentLine || target.lineNumber === currentLine);
 
-                                        if (edgePoints && edgePoints.length > 2) {
-                                            const mid = Math.floor(edgePoints.length / 2);
-                                            labelX = edgePoints[mid].x;
-                                            labelY = edgePoints[mid].y;
-                                        } else if (target.y <= source.y + 10) {
-                                            labelX = Math.max(source.x + source.width / 2, target.x + target.width / 2) + 36;
-                                            labelY = (source.y + target.y) / 2;
-                                        }
+                                            let strokeColor = '#475569';
+                                            let markerEnd = 'url(#arrow)';
+                                            let strokeDash = 'none';
 
-                                        return (
-                                            <g key={edge.id}>
-                                                <path d={path} fill="none" stroke="#020617" strokeWidth={5} opacity={0.9} />
-                                                <motion.path
-                                                    d={path}
-                                                    fill="none"
-                                                    stroke={strokeColor}
-                                                    strokeWidth={isActive ? 2.5 : 1.6}
-                                                    strokeDasharray={strokeDash}
-                                                    strokeLinecap="round"
-                                                    markerEnd={markerEnd}
-                                                    animate={isActive ? { strokeDashoffset: -20 } : { strokeDashoffset: 0 }}
-                                                    transition={isActive ? { duration: 1, repeat: Infinity, ease: 'linear' } : {}}
-                                                />
-                                                {edge.label && (
-                                                    <g transform={`translate(${labelX}, ${labelY})`}>
-                                                        <rect
-                                                            x="-20"
-                                                            y="-8"
-                                                            width="40"
-                                                            height="16"
-                                                            rx="4"
-                                                            fill="#0b1329"
-                                                            stroke={strokeColor}
-                                                            strokeWidth="1"
-                                                        />
-                                                        <text
-                                                            textAnchor="middle"
-                                                            dominantBaseline="middle"
-                                                            fill={strokeColor}
-                                                            fontSize="9"
-                                                            fontWeight="700"
-                                                            fontFamily="'JetBrains Mono', monospace"
-                                                        >
-                                                            {edge.label}
-                                                        </text>
-                                                    </g>
-                                                )}
-                                            </g>
-                                        );
-                                    })}
+                                            if (isActive) {
+                                                strokeColor = '#38bdf8';
+                                                markerEnd = 'url(#arrow-active)';
+                                                strokeDash = '6 4';
+                                            } else if (edge.type === 'true') {
+                                                strokeColor = '#10b981';
+                                                markerEnd = 'url(#arrow-true)';
+                                            } else if (edge.type === 'false') {
+                                                strokeColor = '#ef4444';
+                                                markerEnd = 'url(#arrow-false)';
+                                            } else if (isLoopOrRec) {
+                                                strokeColor = '#f59e0b';
+                                                markerEnd = 'url(#arrow-loop)';
+                                                strokeDash = '5 3';
+                                            } else if (isCall) {
+                                                strokeColor = '#a855f7';
+                                                markerEnd = 'url(#arrow-call)';
+                                                strokeDash = '5 3';
+                                            }
+
+                                            let labelX = (source.x + target.x) / 2;
+                                            let labelY = (source.y + target.y) / 2;
+
+                                            if (isLoopOrRec) {
+                                                const minY = Math.min(source.y, target.y);
+                                                const maxY = Math.max(source.y, target.y);
+                                                let maxRight = Math.max(source.x + source.width / 2, target.x + target.width / 2);
+                                                comp.nodes.forEach(n => {
+                                                    if (n.y >= minY - 20 && n.y <= maxY + 20) {
+                                                        maxRight = Math.max(maxRight, n.x + n.width / 2);
+                                                    }
+                                                });
+                                                labelX = maxRight + 36 + (staggerIndex * 24);
+                                                labelY = (source.y + target.y) / 2;
+                                            } else if (edgePoints && edgePoints.length > 2) {
+                                                const mid = Math.floor(edgePoints.length / 2);
+                                                labelX = edgePoints[mid].x;
+                                                labelY = edgePoints[mid].y;
+                                            }
+
+                                            let edgeOpacity = 1;
+                                            if (flowViewMode === 'calls') {
+                                                if (!isCall && !isReturn && !isLoopOrRec && !isActive) {
+                                                    edgeOpacity = 0.25;
+                                                }
+                                            } else if (flowViewMode === 'mutations') {
+                                                edgeOpacity = 0.35;
+                                            }
+
+                                            return (
+                                                <g key={edge.id} style={{ opacity: edgeOpacity }}>
+                                                    <path d={path} fill="none" stroke="#020617" strokeWidth={5} opacity={0.9} />
+                                                    <motion.path
+                                                        d={path}
+                                                        fill="none"
+                                                        stroke={strokeColor}
+                                                        strokeWidth={isActive ? 2.5 : (isLoopOrRec ? 2.0 : 1.6)}
+                                                        strokeDasharray={strokeDash}
+                                                        strokeLinecap="round"
+                                                        markerEnd={markerEnd}
+                                                        animate={isActive ? { strokeDashoffset: -20 } : { strokeDashoffset: 0 }}
+                                                        transition={isActive ? { duration: 1, repeat: Infinity, ease: 'linear' } : {}}
+                                                    />
+                                                    {edge.label && (
+                                                        <g transform={`translate(${labelX}, ${labelY})`}>
+                                                            <rect
+                                                                x="-20"
+                                                                y="-8"
+                                                                width="40"
+                                                                height="16"
+                                                                rx="4"
+                                                                fill="#0b1329"
+                                                                stroke={strokeColor}
+                                                                strokeWidth="1"
+                                                            />
+                                                            <text
+                                                                textAnchor="middle"
+                                                                dominantBaseline="middle"
+                                                                fill={strokeColor}
+                                                                fontSize="9"
+                                                                fontWeight="700"
+                                                                fontFamily="'JetBrains Mono', monospace"
+                                                            >
+                                                                {edge.label}
+                                                            </text>
+                                                        </g>
+                                                    )}
+                                                </g>
+                                            );
+                                        });
+                                    })()}
                                 </g>
 
                                 {/* Nodes */}
                                 <g className="nodes">
                                     {comp.nodes.map((node) => {
-                                        const isEndNodeActive = isFinished && node.type === 'end';
-                                        const isLineActive = node.lineNumber === currentLine && node.lineNumber > 0;
+                                        const isEndNodeActive = currentStepIndex >= 0 && isFinished && node.type === 'end';
+                                        const isLineActive = currentStepIndex >= 0 && currentLine > 0 && node.lineNumber === currentLine;
                                         const isActive = isEndNodeActive || isLineActive;
                                         const isSelectedNode = selectedNode?.id === node.id;
                                         const isSearchMatched = searchQuery ? node.label.toLowerCase().includes(searchQuery.toLowerCase()) : false;

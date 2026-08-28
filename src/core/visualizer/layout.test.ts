@@ -116,13 +116,15 @@ describe('Visualizer Layout', () => {
         //     code: '', lineNumber: 0
         // };
 
-        it('should use provided edge points (Dagre) if available', () => {
+        it('should use provided edge points (Dagre) and orthogonalize them', () => {
             // Mock points from Dagre
             const points = [{ x: 100, y: 100 }, { x: 200, y: 200 }, { x: 300, y: 300 }];
             const path = generateEdgePath(nodeA, nodeB, points);
 
-            // Should construct path from points
-            expect(path).toBe('M 100 100 L 200 200 L 300 300');
+            // Should construct an orthogonal path from start to end with rounded corners
+            expect(path).toContain('M 100 100');
+            expect(path).toContain('L 300 300');
+            expect(path).toContain('Q'); // Quadratic curves for rounded corners
         });
 
         it('should generate Z-shape (Quadratic Bezier) for edges', () => {

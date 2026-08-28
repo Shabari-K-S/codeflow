@@ -8,8 +8,13 @@ import {
     FileCode,
     Crosshair,
     Search,
-    X
+    X,
+    Layers,
+    GitCommit,
+    PhoneCall,
+    Zap
 } from 'lucide-react';
+import type { FlowViewMode } from '../../types';
 
 interface FlowChartToolbarProps {
     nodeCount: number;
@@ -18,6 +23,7 @@ interface FlowChartToolbarProps {
     autoFollow: boolean;
     showMinimap: boolean;
     searchQuery: string;
+    viewMode: FlowViewMode;
     onZoomIn: () => void;
     onZoomOut: () => void;
     onResetZoom: () => void;
@@ -25,6 +31,7 @@ interface FlowChartToolbarProps {
     onToggleAutoFollow: () => void;
     onToggleMinimap: () => void;
     onSearchChange: (q: string) => void;
+    onViewModeChange: (mode: FlowViewMode) => void;
     onExportPNG: () => void;
     onExportSVG: () => void;
 }
@@ -36,6 +43,7 @@ export const FlowChartToolbar = memo(function FlowChartToolbar({
     autoFollow,
     showMinimap,
     searchQuery,
+    viewMode,
     onZoomIn,
     onZoomOut,
     onResetZoom,
@@ -43,9 +51,17 @@ export const FlowChartToolbar = memo(function FlowChartToolbar({
     onToggleAutoFollow,
     onToggleMinimap,
     onSearchChange,
+    onViewModeChange,
     onExportPNG,
     onExportSVG,
 }: FlowChartToolbarProps) {
+    const viewModes: Array<{ id: FlowViewMode; label: string; icon: React.ReactNode; tooltip: string }> = [
+        { id: 'all', label: 'All', icon: <Layers size={13} />, tooltip: 'Show full graph (control, calls & mutations)' },
+        { id: 'control', label: 'Control', icon: <GitCommit size={13} />, tooltip: 'Focus on sequential statement flow (hides inter-function jumps)' },
+        { id: 'calls', label: 'Calls', icon: <PhoneCall size={13} />, tooltip: 'Highlight call connections, return pipes & recursion' },
+        { id: 'mutations', label: 'Mutations', icon: <Zap size={13} />, tooltip: 'Highlight variable assignments & state mutations' },
+    ];
+
     return (
         <div className="flowchart__toolbar">
             {/* Stats & Search */}
@@ -74,6 +90,21 @@ export const FlowChartToolbar = memo(function FlowChartToolbar({
                         </button>
                     )}
                 </div>
+            </div>
+
+            {/* View Mode Selector Tabs */}
+            <div className="flowchart__view-modes">
+                {viewModes.map((mode) => (
+                    <button
+                        key={mode.id}
+                        className={`flowchart__view-mode-btn ${viewMode === mode.id ? 'flowchart__view-mode-btn--active' : ''}`}
+                        onClick={() => onViewModeChange(mode.id)}
+                        title={mode.tooltip}
+                    >
+                        {mode.icon}
+                        <span>{mode.label}</span>
+                    </button>
+                ))}
             </div>
 
             {/* Navigation & Zoom controls */}

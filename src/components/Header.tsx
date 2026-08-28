@@ -26,7 +26,6 @@ export function Header() {
 
     const handleVisualize = () => {
         visualize();
-        execute();
     };
 
     const getLangShortName = (lang: string) => {

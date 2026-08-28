@@ -142,10 +142,11 @@ export const FlowChartNode = memo(function FlowChartNode({
         );
     };
 
-    // Format display label
+    // Format display label dynamically based on container width
     let displayLabel = label;
-    if (displayLabel.length > 20) {
-        displayLabel = displayLabel.slice(0, 18) + '…';
+    const maxChars = Math.max(28, Math.floor((width - 36) / 7.0));
+    if (displayLabel.length > maxChars) {
+        displayLabel = displayLabel.slice(0, maxChars - 1) + '…';
     }
 
     return (

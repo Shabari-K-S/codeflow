@@ -74,6 +74,7 @@ export const useStore = create<CodeFlowState>((set, get) => ({
     code: DEFAULT_CODE,
     language: 'javascript',
     breakpoints: new Set<number>(),
+    flowViewMode: 'all',
 
     flowGraph: null,
     parseError: null,
@@ -141,6 +142,10 @@ export const useStore = create<CodeFlowState>((set, get) => ({
         set({ breakpoints });
     },
 
+    setFlowViewMode: (mode) => {
+        set({ flowViewMode: mode });
+    },
+
     // === Core Actions ===
     visualize: () => {
         const { code, language } = get();
@@ -162,8 +167,8 @@ export const useStore = create<CodeFlowState>((set, get) => ({
             const trace = executeCode(code, language, Array.from(breakpoints));
             set({
                 trace,
-                currentStepIndex: 0,
-                playbackState: 'paused'
+                currentStepIndex: -1,
+                playbackState: 'idle'
             });
         } catch (error) {
             set({
@@ -182,7 +187,15 @@ export const useStore = create<CodeFlowState>((set, get) => ({
 
     // === Playback Actions ===
     play: () => {
-        const { trace, currentStepIndex } = get();
+        let { trace, currentStepIndex } = get();
+        if (!trace) {
+            get().execute();
+            trace = get().trace;
+        }
+        if (currentStepIndex === -1) {
+            currentStepIndex = 0;
+            set({ currentStepIndex: 0 });
+        }
         if (!trace || currentStepIndex >= trace.totalSteps - 1) {
             return;
         }
@@ -194,8 +207,19 @@ export const useStore = create<CodeFlowState>((set, get) => ({
     },
 
     stepForward: () => {
-        const { trace, currentStepIndex, playbackState } = get();
-        if (!trace || currentStepIndex >= trace.totalSteps - 1) {
+        let { trace, currentStepIndex, playbackState } = get();
+        if (!trace) {
+            get().execute();
+            trace = get().trace;
+        }
+        if (!trace) return;
+
+        if (currentStepIndex === -1) {
+            set({ currentStepIndex: 0, playbackState: 'paused' });
+            return;
+        }
+
+        if (currentStepIndex >= trace.totalSteps - 1) {
             set({ playbackState: 'finished' });
             return;
         }
@@ -211,7 +235,11 @@ export const useStore = create<CodeFlowState>((set, get) => ({
     },
 
     jumpToStep: (index: number) => {
-        const { trace } = get();
+        let { trace } = get();
+        if (!trace) {
+            get().execute();
+            trace = get().trace;
+        }
         if (!trace) return;
         const clampedIndex = Math.max(0, Math.min(index, trace.totalSteps - 1));
         set({ currentStepIndex: clampedIndex, playbackState: 'paused' });
@@ -219,7 +247,7 @@ export const useStore = create<CodeFlowState>((set, get) => ({
 
     reset: () => {
         set({
-            currentStepIndex: 0,
+            currentStepIndex: -1,
             playbackState: 'idle'
         });
     },
