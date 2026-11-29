@@ -75,7 +75,7 @@ describe('Java Interpreter', () => {
         // In 'interpreter.ts', state.classes holds the ClassDeclaration.
         // We might need logic to lookup static methods on class names.
 
-        const code = `
+        const _code = `
             class Test {
                 public static void main(String[] args) {
                     helper();
@@ -98,7 +98,7 @@ describe('Java Interpreter', () => {
         // But let's see.
 
         // Try explicit class qualification first
-        const codeExplicit = `
+        const _codeExplicit = `
             class Test {
                 public static void main(String[] args) {
                     Test.helper();

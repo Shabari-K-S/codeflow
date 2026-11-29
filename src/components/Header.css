@@ -191,6 +191,17 @@
     color: #64748b;
 }
 
+.action-btn--github {
+    padding: 0 8px;
+    color: #cbd5e1;
+    text-decoration: none;
+}
+
+.action-btn--github:hover {
+    color: #ffffff;
+    text-decoration: none;
+}
+
 /* Language Selector */
 .language-selector {
     position: relative;

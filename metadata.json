@@ -1,6 +1,0 @@
-{
-  "name": "CodeFlow",
-  "description": "Real-time code execution visualizer that transforms code into dynamic flowcharts with step-by-step execution tracking.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

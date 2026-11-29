@@ -23,17 +23,21 @@ interface InterpreterState {
     output: string[];
     stepCount: number;
     breakpoints: number[];
+    language?: 'javascript' | 'python' | 'c' | 'java';
     functions: Map<string, t.FunctionDeclaration | t.ClassMethod>;
     classes: Map<string, t.ClassDeclaration>;
     memory?: CMemory;
     structDefs?: Map<string, CStructDef>;
     variableAddresses?: Map<string, number>; // Map variable names to virtual addresses (for &var)
+    addressToVariable?: Map<number, { scope: Scope; name: string }>; // Reverse lookup for pointer writes
     objectAddresses?: WeakMap<object, number>; // Map objects (arrays) to virtual addresses
 }
 
 interface Scope {
     variables: Map<string, unknown>;
     parent: Scope | null;
+    isBuiltinScope?: boolean;
+    addresses?: Map<string, number>;
 }
 
 export class CVariable {
@@ -480,10 +484,12 @@ export class PythonTuple {
     // Immutable: No set/add/remove methods
 }
 
-function createScope(parent: Scope | null = null): Scope {
+function createScope(parent: Scope | null = null, isBuiltinScope: boolean = false): Scope {
     return {
         variables: new Map(),
         parent,
+        isBuiltinScope,
+        addresses: new Map(),
     };
 }
 
@@ -513,9 +519,9 @@ function lookupVariable(scope: Scope, name: string): unknown {
 }
 
 function setVariable(scope: Scope, name: string, value: unknown): void {
-    // 1. Check if variable exists in current or parent scope
+    // 1. Check if variable exists in current or user parent scope (never mutate builtinScope)
     let currentScope: Scope | null = scope;
-    while (currentScope) {
+    while (currentScope && !currentScope.isBuiltinScope) {
         if (currentScope.variables.has(name)) {
             currentScope.variables.set(name, value);
             return;
@@ -525,11 +531,9 @@ function setVariable(scope: Scope, name: string, value: unknown): void {
 
     // 2. Check for 'this' properties (Java implicit handling)
     currentScope = scope;
-    while (currentScope) {
+    while (currentScope && !currentScope.isBuiltinScope) {
         if (currentScope.variables.has('this')) {
             const thisObj = currentScope.variables.get('this');
-            // Only update if property exists? Or should we create it?
-            // For Java fields, they must exist.
             if (thisObj && typeof thisObj === 'object' && name in (thisObj as any)) {
                 (thisObj as any)[name] = value;
                 return;
@@ -538,12 +542,119 @@ function setVariable(scope: Scope, name: string, value: unknown): void {
         currentScope = currentScope.parent;
     }
 
-    // 3. If not found, create in current scope
+    // 3. If not found in user scopes, create in current scope
     scope.variables.set(name, value);
 }
 
 function declareVariable(scope: Scope, name: string, value: unknown): void {
     scope.variables.set(name, value);
+}
+
+function extractCType(id: t.Identifier): string {
+    const taggedType = (id as unknown as { __cType?: string }).__cType;
+    if (taggedType) return taggedType;
+
+    if (id.typeAnnotation && t.isTSTypeAnnotation(id.typeAnnotation)) {
+        const typeRef = id.typeAnnotation.typeAnnotation;
+        if (t.isTSTypeReference(typeRef) && t.isIdentifier(typeRef.typeName)) {
+            return typeRef.typeName.name;
+        }
+    }
+    return 'int';
+}
+
+function getCTypeSize(type: string, structDefs?: Map<string, CStructDef>): number {
+    const clean = type.trim();
+    if (clean.includes('*')) return 4;
+    if (clean === 'char' || clean === 'bool') return 1;
+    if (clean === 'short') return 2;
+    if (clean === 'double' || clean.includes('long')) return 8;
+    const structName = clean.replace(/^struct\s+/, '');
+    if (structDefs && structDefs.has(structName)) {
+        return structDefs.get(structName)!.size;
+    }
+    return 4;
+}
+
+function lookupVariableAddress(scope: Scope, name: string): number | undefined {
+    let current: Scope | null = scope;
+    while (current && !current.isBuiltinScope) {
+        const addr = current.addresses?.get(name);
+        if (addr !== undefined) return addr;
+        current = current.parent;
+    }
+    return undefined;
+}
+
+function findVariableScope(scope: Scope, name: string): Scope | undefined {
+    let current: Scope | null = scope;
+    while (current && !current.isBuiltinScope) {
+        if (current.variables.has(name)) return current;
+        current = current.parent;
+    }
+    return undefined;
+}
+
+function normalizeCValue(value: unknown, cType: string, state: InterpreterState, hasInitializer: boolean): unknown {
+    if (Array.isArray(value)) return value;
+    if (cType.includes('*')) {
+        if (value === undefined || value === null) {
+            return new CPointer(cType, 0);
+        }
+        if (typeof value === 'number') {
+            const pointeeType = cType.replace(/\*+$/, '').trim();
+            if (value > 0) {
+                state.memory?.setBlockType(value, pointeeType);
+            }
+            return new CPointer(cType, value);
+        }
+        return value;
+    }
+    if (value === undefined && !hasInitializer && !cType.startsWith('struct ')) {
+        return 0;
+    }
+    return value;
+}
+
+function allocateStackVarForScope(
+    scope: Scope,
+    name: string,
+    cType: string,
+    value: unknown,
+    state: InterpreterState
+): number | undefined {
+    if (!state.memory || !state.variableAddresses) return undefined;
+    const size = getCTypeSize(cType, state.structDefs);
+    const addr = state.memory.allocStackVariable(name, cType, size);
+    if (!scope.addresses) scope.addresses = new Map();
+    scope.addresses.set(name, addr);
+    state.variableAddresses.set(name, addr);
+    state.addressToVariable?.set(addr, { scope, name });
+
+    if (value !== undefined) {
+        try {
+            if (value instanceof CPointer) {
+                state.memory.write(addr, value.address);
+            } else {
+                state.memory.write(addr, value);
+            }
+        } catch (_e) { /* ignore */ }
+    }
+    return addr;
+}
+
+function writeCMemory(state: InterpreterState, address: number, value: unknown): void {
+    if (!state.memory) return;
+    const rawVal = value instanceof CPointer ? value.address : value;
+    state.memory.write(address, rawVal);
+
+    const binding = state.addressToVariable?.get(address);
+    if (binding) {
+        const currentVal = binding.scope.variables.get(binding.name);
+        if (!(currentVal instanceof CStructRef)) {
+            binding.scope.variables.set(binding.name, value);
+        }
+    }
 }
 
 // Helper function to bind function parameters with support for default values and rest params
@@ -563,41 +674,14 @@ function bindParameters(
 
         if (t.isIdentifier(actualParam)) {
             // Regular parameter
-            const val = args[i];
-            declareVariable(scope, actualParam.name, val);
-
-            // C-specific: Allocate parameter on stack
-            if (state.memory && state.variableAddresses) {
-                let type = 'int';
-                let size = 4;
-                // Extract type from typeAnnotation
-                if (actualParam.typeAnnotation && t.isTSTypeAnnotation(actualParam.typeAnnotation)) {
-                    const typeRef = actualParam.typeAnnotation.typeAnnotation;
-                    if (t.isTSTypeReference(typeRef) && t.isIdentifier(typeRef.typeName)) {
-                        type = typeRef.typeName.name;
-                    }
-                }
-
-                // Simple size lookup
-                if (type === 'char') size = 1;
-                else if (type === 'double' || type === 'long') size = 8;
-                else if (type.includes('*')) size = 4; // pointer
-                else if (state.structDefs && state.structDefs.has(type)) {
-                    size = state.structDefs.get(type)!.size;
-                }
-
-                const addr = state.memory.allocStackVariable(actualParam.name, type, size);
-                state.variableAddresses.set(actualParam.name, addr);
-
-                if (val !== undefined) {
-                    try {
-                        if (val instanceof CPointer) {
-                            state.memory.write(addr, val.address);
-                        } else {
-                            state.memory.write(addr, val);
-                        }
-                    } catch (e) { /* ignore */ }
-                }
+            let val = args[i];
+            if (state.language === 'c') {
+                const cType = extractCType(actualParam);
+                val = normalizeCValue(val, cType, state, true);
+                declareVariable(scope, actualParam.name, val);
+                allocateStackVarForScope(scope, actualParam.name, cType, val, state);
+            } else {
+                declareVariable(scope, actualParam.name, val);
             }
         } else if (t.isAssignmentPattern(actualParam) && t.isIdentifier(actualParam.left)) {
             // Default parameter: function foo(x = 10)
@@ -640,17 +724,38 @@ function collectArguments(
 function getVariableType(value: unknown): string {
     if (value === null) return 'null';
     if (value === undefined) return 'undefined';
+    if (value instanceof CPointer) return 'pointer';
+    if (value instanceof CStructRef) return 'struct';
     if (Array.isArray(value)) return 'array';
     if (value instanceof PythonList) return 'list';
     if (value instanceof PythonSet) return 'set';
     if (value instanceof PythonTuple) return 'tuple';
     if (value instanceof PythonDict) return 'dict';
+    if (value instanceof Map) return 'map';
+    if (value instanceof Set) return 'set';
     return typeof value;
 }
 
 function cloneValue(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
     if (value === null || value === undefined) return value;
     if (typeof value !== 'object') return value;
+
+    if (value instanceof CPointer) {
+        return value.toString();
+    }
+
+    if (value instanceof CStructRef) {
+        const structObj: Record<string, unknown> = {};
+        seen.set(value, structObj);
+        for (const field of value.def.fields) {
+            try {
+                structObj[field.name] = cloneValue(value.memory.read(value.address + field.offset), seen);
+            } catch (_e) {
+                structObj[field.name] = '?';
+            }
+        }
+        return structObj;
+    }
 
     if (seen.has(value as object)) return seen.get(value as object);
 
@@ -659,15 +764,24 @@ function cloneValue(value: unknown, seen = new WeakMap<object, unknown>()): unkn
     }
 
     if (value instanceof PythonTuple) {
-        // Visualize tuple as array marked as tuple? Or just simple array for now.
-        // Current visualizer probably handles arrays generally. 
-        // Let's pass array but maybe we need type info in variable entry (which we have).
         return cloneValue(value.items, seen);
     }
 
     if (value instanceof PythonSet) {
-        // Convert set to array for visualization
         return cloneValue(Array.from(value.items), seen);
+    }
+
+    if (value instanceof Set) {
+        return cloneValue(Array.from(value), seen);
+    }
+
+    if (value instanceof Map) {
+        const mapObj: Record<string, unknown> = {};
+        seen.set(value, mapObj);
+        value.forEach((v, k) => {
+            mapObj[String(k)] = cloneValue(v, seen);
+        });
+        return mapObj;
     }
 
     if (Array.isArray(value)) {
@@ -688,55 +802,18 @@ function cloneValue(value: unknown, seen = new WeakMap<object, unknown>()): unkn
     return obj;
 }
 
-const BUILTIN_VARIABLES = new Set([
-    'console',
-    'Array',
-    'Object',
-    'Math',
-    'Number',
-    'String',
-    'Boolean',
-    'Date',
-    'parseInt',
-    'parseFloat',
-    'isNaN',
-    'isFinite',
-
-    'JSON',
-    'Map',
-    'Set',
-    'WeakMap',
-    'WeakSet',
-    // Python built-ins
-    'print',
-    'range',
-    'len',
-    'str',
-    'int',
-    'float',
-    'abs',
-    'min',
-    'max',
-    'type',
-    'bool',
-    'sum',
-    '__pythonRuntime'
-]);
-
 function collectVariables(scope: Scope): VariableValue[] {
     const variables: VariableValue[] = [];
     let currentScope: Scope | null = scope;
     const seen = new Set<string>();
 
-    while (currentScope) {
+    while (currentScope && !currentScope.isBuiltinScope) {
         currentScope.variables.forEach((value, name) => {
-            // Filter out internal Python runtime variables and private vars
+            // Skip internal runtime/compiler helper names (prefixed with __)
             if (!seen.has(name) && !name.startsWith('__')) {
-                if (BUILTIN_VARIABLES.has(name)) return;
-
                 seen.add(name);
 
-                // Create a deep snapshot of the value to prevent future mutations 
+                // Create a deep snapshot of the value to prevent future mutations
                 // from affecting historical steps
                 const snapshotValue = cloneValue(value);
 
@@ -753,55 +830,98 @@ function collectVariables(scope: Scope): VariableValue[] {
     return variables;
 }
 
-function createStep(
-    state: InterpreterState,
-    node: t.Node,
-    nodeId: string
-): ExecutionStep {
-    // console.log('CreateStep:', nodeId, 'Memory:', !!state.memory);
+function getSourceLine(code: string, lineNumber: number): string {
+    if (lineNumber <= 0 || !code) return '';
+    const lines = code.split('\n');
+    return lines[lineNumber - 1]?.trim() || '';
+}
+
+function captureMemorySnapshot(state: InterpreterState) {
+    if (!state.memory) return undefined;
     return {
-        stepIndex: state.steps.length,
-        nodeId,
-        lineNumber: node.loc?.start.line || 0,
-        code: '', // We'll fill this from the source
-        variables: collectVariables(state.scope),
-        callStack: [...state.callStack],
-        isBreakpoint: state.breakpoints.includes(node.loc?.start.line || 0),
-        memory: state.memory ? {
-            heap: state.memory.getHeapState().map((b: any) => ({
-                address: b.address,
-                size: b.size,
-                value: b.data,
-                type: b.type,
-                isAllocated: !b.freed,
-                line: b.allocLine
-            })),
-            stack: state.memory.getStackState().flatMap((frame: any) =>
-                frame.variables.map((v: any) => {
-                    let val: any = '?';
-                    try {
-                        if (state.memory) val = state.memory.read(v.address);
-                    } catch (e) { /* ignore */ }
-                    return {
-                        name: v.name,
-                        value: val,
-                        address: v.address,
-                        type: v.type
-                    };
-                })
-            )
-        } : undefined,
+        heap: state.memory.getHeapState().map((b: any) => ({
+            address: b.address,
+            size: b.size,
+            value: b.data,
+            type: b.type,
+            isAllocated: !b.freed,
+            line: b.allocLine
+        })),
+        stack: state.memory.getStackState().flatMap((frame: any) =>
+            frame.variables.map((v: any) => {
+                let val: any = '?';
+                try {
+                    if (state.memory) val = state.memory.read(v.address);
+                } catch (_e) { /* ignore */ }
+                return {
+                    name: v.name,
+                    value: val,
+                    address: v.address,
+                    type: v.type
+                };
+            })
+        )
     };
 }
 
-function addStep(state: InterpreterState, node: t.Node): void {
+function resolvePythonIndex(length: number, key: unknown): number {
+    if (typeof key !== 'number' || !Number.isInteger(key)) {
+        throw new Error('TypeError: sequence indices must be integers');
+    }
+    const idx = key < 0 ? length + key : key;
+    if (idx < 0 || idx >= length) {
+        throw new Error('IndexError: index out of range');
+    }
+    return idx;
+}
+
+function applyCompoundAssignment(operator: string, current: unknown, value: unknown): unknown {
+    switch (operator) {
+        case '+=': return (current as number) + (value as number);
+        case '-=': return (current as number) - (value as number);
+        case '*=': return (current as number) * (value as number);
+        case '/=': return (current as number) / (value as number);
+        case '%=': return (current as number) % (value as number);
+        case '**=': return Math.pow(current as number, value as number);
+        case '&=': return (current as number) & (value as number);
+        case '|=': return (current as number) | (value as number);
+        case '^=': return (current as number) ^ (value as number);
+        case '<<=': return (current as number) << (value as number);
+        case '>>=': return (current as number) >> (value as number);
+        case '>>>=': return (current as number) >>> (value as number);
+        default: return value;
+    }
+}
+
+function createStep(
+    state: InterpreterState,
+    node: t.Node,
+    nodeId: string,
+    code: string
+): ExecutionStep {
+    const lineNumber = node.loc?.start.line || 0;
+    return {
+        stepIndex: state.steps.length,
+        nodeId,
+        lineNumber,
+        code: getSourceLine(code, lineNumber),
+        variables: collectVariables(state.scope),
+        callStack: [...state.callStack],
+        outputCount: state.output.length,
+        isBreakpoint: state.breakpoints.includes(lineNumber),
+        memory: captureMemorySnapshot(state),
+    };
+}
+
+function addStep(state: InterpreterState, node: t.Node, code: string): ExecutionStep {
     if (state.stepCount >= MAX_ITERATIONS) {
         throw new Error('Maximum execution steps exceeded. Possible infinite loop detected.');
     }
     state.stepCount++;
 
-    const step = createStep(state, node, `node_${state.steps.length}`);
+    const step = createStep(state, node, `node_${state.steps.length}`, code);
     state.steps.push(step);
+    return step;
 }
 
 function isExpressionOrLiteral(node: t.Node | null | undefined): boolean {
@@ -849,7 +969,7 @@ export function executeCode(
             ast = parser.parse(code, {
                 sourceType: 'module',
                 plugins: ['jsx', 'typescript'],
-                errorRecovery: true,
+                errorRecovery: false,
             });
         }
     } catch (error) {
@@ -863,13 +983,17 @@ export function executeCode(
         };
     }
 
+    const builtinScope = createScope(null, true);
+    const globalScope = createScope(builtinScope, false);
+
     const state: InterpreterState = {
-        scope: createScope(),
+        scope: globalScope,
         callStack: [],
         steps: [],
         output: [],
         stepCount: 0,
         breakpoints,
+        language,
         functions: new Map(),
         classes: new Map(),
         memory: undefined,
@@ -879,6 +1003,7 @@ export function executeCode(
     if (language === 'c') {
         state.memory = new CMemory();
         state.variableAddresses = new Map();
+        state.addressToVariable = new Map();
         state.objectAddresses = new WeakMap();
     }
 
@@ -927,29 +1052,29 @@ export function executeCode(
         });
     }
 
-    // Add built-in console.log
+    // Add built-in console.log & JS standard globals to builtinScope
     const consoleObj = {
         log: (...args: unknown[]) => {
             state.output.push(args.map(a => String(a)).join(' '));
         },
     };
-    declareVariable(state.scope, 'console', consoleObj);
-    declareVariable(state.scope, 'Array', Array);
-    declareVariable(state.scope, 'Object', Object);
-    declareVariable(state.scope, 'Math', Math);
-    declareVariable(state.scope, 'Number', Number);
-    declareVariable(state.scope, 'String', String);
-    declareVariable(state.scope, 'Boolean', Boolean);
-    declareVariable(state.scope, 'Date', Date);
-    declareVariable(state.scope, 'parseInt', parseInt);
-    declareVariable(state.scope, 'parseFloat', parseFloat);
-    declareVariable(state.scope, 'isNaN', isNaN);
-    declareVariable(state.scope, 'isFinite', isFinite);
-    declareVariable(state.scope, 'JSON', JSON);
-    declareVariable(state.scope, 'Map', Map);
-    declareVariable(state.scope, 'Set', Set);
-    declareVariable(state.scope, 'WeakMap', WeakMap);
-    declareVariable(state.scope, 'WeakSet', WeakSet);
+    declareVariable(builtinScope, 'console', consoleObj);
+    declareVariable(builtinScope, 'Array', Array);
+    declareVariable(builtinScope, 'Object', Object);
+    declareVariable(builtinScope, 'Math', Math);
+    declareVariable(builtinScope, 'Number', Number);
+    declareVariable(builtinScope, 'String', String);
+    declareVariable(builtinScope, 'Boolean', Boolean);
+    declareVariable(builtinScope, 'Date', Date);
+    declareVariable(builtinScope, 'parseInt', parseInt);
+    declareVariable(builtinScope, 'parseFloat', parseFloat);
+    declareVariable(builtinScope, 'isNaN', isNaN);
+    declareVariable(builtinScope, 'isFinite', isFinite);
+    declareVariable(builtinScope, 'JSON', JSON);
+    declareVariable(builtinScope, 'Map', Map);
+    declareVariable(builtinScope, 'Set', Set);
+    declareVariable(builtinScope, 'WeakMap', WeakMap);
+    declareVariable(builtinScope, 'WeakSet', WeakSet);
 
     // Python Runtime Support
     if (language === 'python') {
@@ -1016,7 +1141,13 @@ export function executeCode(
                 usub: (a: any) => -a,
                 uadd: (a: any) => +a,
                 subscriptIndex: (obj: any, key: any) => {
-                    return obj[key];
+                    if (typeof key === 'number') {
+                        if (key >= 0) return key;
+                        if (obj instanceof PythonList || obj instanceof PythonTuple || Array.isArray(obj) || typeof obj === 'string') {
+                            return obj.length + key;
+                        }
+                    }
+                    return key;
                 },
             },
             functions: {
@@ -1208,12 +1339,11 @@ export function executeCode(
             }
         };
 
-        declareVariable(state.scope, '__pythonRuntime', { ...pythonRuntime, stringMethods: pythonStringMethods });
+        declareVariable(builtinScope, '__pythonRuntime', { ...pythonRuntime, stringMethods: pythonStringMethods });
 
-
-        // Expose Python built-ins to global scope
+        // Expose Python built-ins to builtinScope so they don't clutter user variables
         Object.entries(pythonRuntime.functions).forEach(([name, func]) => {
-            declareVariable(state.scope, name, func);
+            declareVariable(builtinScope, name, func);
         });
     }
 
@@ -1232,7 +1362,7 @@ export function executeCode(
                     if (args.length === 0) return 0;
                     const format = String(args[0]);
                     const result = printf(format, ...args.slice(1));
-                    state.output.push(result);
+                    state.output.push(result.replace(/\n$/, ''));
                     return result.length;
                 },
                 puts: (str: any) => {
@@ -1259,16 +1389,16 @@ export function executeCode(
                     const totalSize = num * size;
                     if (state.memory) {
                         const ptr = state.memory.malloc(totalSize, state.steps.length);
-                        // Initialize memory to 0 (malloc might return recycled memory which is not guaranteed to be 0 in real C, 
-                        // but our CMemory.malloc initializes to 0. Let's obtain the block and ensure 0 to succeed 'calloc' contract)
-                        // Actually CMemory.malloc implementation: new Array(size).fill(0). So it is zeroed.
                         return ptr;
                     }
                     return { __ptr: true, __size: totalSize, __data: new Array(totalSize).fill(0) };
                 },
                 free: (ptr: any) => {
-                    if (state.memory && typeof ptr === 'number') {
-                        state.memory.free(ptr, state.steps.length);
+                    const addr = ptr instanceof CPointer
+                        ? ptr.address
+                        : (typeof ptr === 'number' ? ptr : undefined);
+                    if (state.memory && addr !== undefined) {
+                        state.memory.free(addr, state.steps.length);
                     }
                 },
                 sizeof: (type: any) => {
@@ -1278,7 +1408,7 @@ export function executeCode(
                     }
                     if (type === 'int' || type === 'float') return 4;
                     if (type === 'double' || type === 'long') return 8;
-                    if (type === 'char') return 1;
+                    if (type === 'char' || type === 'bool') return 1;
                     if (type === 'short') return 2;
                     if (typeof type === 'object' && type !== null) {
                         return JSON.stringify(type).length;
@@ -1319,11 +1449,11 @@ export function executeCode(
             getDefaultValue: getDefaultValue,
         };
 
-        declareVariable(state.scope, '__cRuntime', cRuntime);
+        declareVariable(builtinScope, '__cRuntime', cRuntime);
 
-        // Expose C built-ins to global scope
+        // Expose C built-ins to builtinScope so they don't clutter user variables
         Object.entries(cRuntime.functions).forEach(([name, func]) => {
-            declareVariable(state.scope, name, func);
+            declareVariable(builtinScope, name, func);
         });
     }
 
@@ -1338,12 +1468,12 @@ export function executeCode(
                 }
             }
         };
-        declareVariable(state.scope, 'System', javaSystemOverride);
+        declareVariable(builtinScope, 'System', javaSystemOverride);
 
-        // Expose other Java built-ins
+        // Expose other Java built-ins to builtinScope
         Object.entries(JAVA_BUILTINS).forEach(([name, value]) => {
             if (name !== 'System') {
-                declareVariable(state.scope, name, value);
+                declareVariable(builtinScope, name, value);
             }
         });
     }
@@ -1430,13 +1560,46 @@ export function executeCode(
         };
     } catch (error) {
         console.error(error);
+        const errorMessage = error instanceof Error ? error.message : 'Execution error';
+        if (state.steps.length > 0) {
+            state.steps[state.steps.length - 1].error = errorMessage;
+        }
         return {
             steps: state.steps,
             totalSteps: state.steps.length,
             hasError: true,
-            errorMessage: error instanceof Error ? error.message : 'Execution error',
+            errorMessage,
             output: state.output,
         };
+    }
+}
+
+function finalizeStatementStep(
+    state: InterpreterState,
+    statement: t.Statement,
+    code: string,
+    stepIdxBefore: number,
+    outputLenBefore: number
+): void {
+    if (stepIdxBefore < 0) return;
+
+    if (state.steps.length === stepIdxBefore + 1) {
+        const step = state.steps[stepIdxBefore];
+        step.variables = collectVariables(state.scope);
+        step.memory = captureMemorySnapshot(state);
+        step.outputCount = state.output.length;
+        if (state.output.length > outputLenBefore) {
+            step.output = state.output.slice(outputLenBefore).join('\n');
+        }
+    } else if (state.steps.length > stepIdxBefore + 1) {
+        const lastOutputCount = state.steps[state.steps.length - 1]?.outputCount ?? outputLenBefore;
+        const hasPostCallOutput = state.output.length > lastOutputCount;
+        if (t.isVariableDeclaration(statement) || hasPostCallOutput) {
+            const completionStep = addStep(state, statement, code);
+            if (hasPostCallOutput) {
+                completionStep.output = state.output.slice(lastOutputCount).join('\n');
+            }
+        }
     }
 }
 
@@ -1445,8 +1608,11 @@ function evaluateStatement(
     state: InterpreterState,
     code: string
 ): unknown {
-    if (!shouldIgnoreStep(statement)) {
-        addStep(state, statement);
+    const recordStep = !shouldIgnoreStep(statement);
+    const stepIdxBefore = recordStep ? state.steps.length : -1;
+    const outputLenBefore = state.output.length;
+    if (recordStep) {
+        addStep(state, statement, code);
     }
 
     if (t.isVariableDeclaration(statement)) {
@@ -1454,49 +1620,13 @@ function evaluateStatement(
             const value = decl.init ? evaluateExpression(decl.init, state, code) : undefined;
 
             if (t.isIdentifier(decl.id)) {
-                declareVariable(state.scope, decl.id.name, value);
-
-                // C-specific: Allocate on stack memory
-                if (state.memory && state.variableAddresses) {
-                    let type = 'int';
-                    let size = 4;
-                    // Extract type from typeAnnotation
-                    if (decl.id.typeAnnotation && t.isTSTypeAnnotation(decl.id.typeAnnotation)) {
-                        const typeRef = decl.id.typeAnnotation.typeAnnotation;
-                        if (t.isTSTypeReference(typeRef) && t.isIdentifier(typeRef.typeName)) {
-                            type = typeRef.typeName.name;
-                        }
-                    }
-                    // Simple size lookup (should use structDefs)
-                    if (type === 'char') size = 1;
-                    else if (type === 'double' || type === 'long') size = 8;
-                    else if (type.includes('*')) size = 4; // pointer
-                    else if (state.structDefs && state.structDefs.has(type)) {
-                        size = state.structDefs.get(type)!.size;
-                    }
-
-                    const addr = state.memory.allocStackVariable(decl.id.name, type, size);
-                    state.variableAddresses.set(decl.id.name, addr);
-
-                    // Write initial value if present
-                    if (value !== undefined) {
-                        try {
-                            // If value is CPointer, write its address?
-                            // CMemory.write handles values.
-                            // If user writes int *p = malloc(...), value is CPointer(addr).
-                            // We should write the address to the stack variable.
-                            // But CMemory.write takes 'any'. 
-                            // If I write CPointer object, CMemory stores it?
-                            // CMemory.write implementation needs check.
-                            // If CMemory stores bytes, it expects number.
-                            // CPointer has .address.
-                            if (value instanceof CPointer) {
-                                state.memory.write(addr, value.address);
-                            } else {
-                                state.memory.write(addr, value);
-                            }
-                        } catch (e) { /* ignore */ }
-                    }
+                if (state.language === 'c') {
+                    const cType = extractCType(decl.id);
+                    const normalized = normalizeCValue(value, cType, state, Boolean(decl.init));
+                    declareVariable(state.scope, decl.id.name, normalized);
+                    allocateStackVarForScope(state.scope, decl.id.name, cType, normalized, state);
+                } else {
+                    declareVariable(state.scope, decl.id.name, value);
                 }
             } else if (t.isArrayPattern(decl.id)) {
                 // Array destructuring: const [a, b] = [1, 2]
@@ -1509,20 +1639,13 @@ function evaluateStatement(
             } else if (t.isObjectPattern(decl.id)) {
                 // Object destructuring: const { a, b } = { a: 1, b: 2 }
                 const obj = value as Record<string, unknown>;
-                if (obj || value === undefined) { // Allow destructuring undefined/null if patterns invoke errors? No, usually throws. But here we might be lenient or strict. JS throws.
-                    // For safety in interpreter, let's assume obj is valid or handle gracefully.
-                    // If strict JS, value must be coercible to object.
-                }
 
                 decl.id.properties.forEach(prop => {
                     if (t.isObjectProperty(prop)) {
                         if (t.isIdentifier(prop.key) && t.isIdentifier(prop.value)) {
-                            // { a: b } or { a } (shorthand is key=value same name in AST usually?)
-                            // In babel, shorthand: key=Identifier(a), value=Identifier(a), shorthand=true
                             const val = obj ? obj[prop.key.name] : undefined;
                             declareVariable(state.scope, prop.value.name, val);
                         } else if (t.isIdentifier(prop.key) && t.isAssignmentPattern(prop.value) && t.isIdentifier(prop.value.left)) {
-                            // Default value: const { a = 10 } = {}
                             const existing = obj ? obj[prop.key.name] : undefined;
                             const val = existing !== undefined
                                 ? existing
@@ -1533,11 +1656,14 @@ function evaluateStatement(
                 });
             }
         });
+        finalizeStatementStep(state, statement, code, stepIdxBefore, outputLenBefore);
         return undefined;
     }
 
     if (t.isExpressionStatement(statement)) {
-        return evaluateExpression(statement.expression, state, code);
+        const res = evaluateExpression(statement.expression, state, code);
+        finalizeStatementStep(state, statement, code, stepIdxBefore, outputLenBefore);
+        return res;
     }
 
     if (t.isIfStatement(statement)) {
@@ -1590,7 +1716,7 @@ function evaluateStatement(
 
             // Test condition
             if (statement.test) {
-                addStep(state, statement);
+                addStep(state, statement, code);
                 const condition = evaluateExpression(statement.test, state, code);
                 if (!condition) break;
             }
@@ -1628,7 +1754,7 @@ function evaluateStatement(
                 throw new Error('Maximum loop iterations exceeded. Possible infinite loop.');
             }
 
-            addStep(state, statement);
+            addStep(state, statement, code);
             const condition = evaluateExpression(statement.test, state, code);
             if (!condition) break;
 
@@ -1656,6 +1782,7 @@ function evaluateStatement(
         const value = statement.argument
             ? evaluateExpression(statement.argument, state, code)
             : undefined;
+        finalizeStatementStep(state, statement, code, stepIdxBefore, outputLenBefore);
         return { isReturn: true, value };
     }
 
@@ -1678,7 +1805,6 @@ function evaluateStatement(
             // Execute try block
             if (t.isBlockStatement(statement.block)) {
                 for (const stmt of statement.block.body) {
-                    addStep(state, stmt);
                     const result = evaluateStatement(stmt, state, code);
                     if (result && typeof result === 'object') {
                         if ('isReturn' in result || 'isBreak' in result || 'isContinue' in result) {
@@ -1702,11 +1828,9 @@ function evaluateStatement(
 
                 try {
                     for (const stmt of statement.handler.body.body) {
-                        addStep(state, stmt);
                         const result = evaluateStatement(stmt, state, code);
                         if (result && typeof result === 'object') {
                             if ('isReturn' in result || 'isBreak' in result || 'isContinue' in result) {
-                                state.scope = previousScope;
                                 return result;
                             }
                         }
@@ -1719,7 +1843,6 @@ function evaluateStatement(
             // Execute finally block if present
             if (statement.finalizer && t.isBlockStatement(statement.finalizer)) {
                 for (const stmt of statement.finalizer.body) {
-                    addStep(state, stmt);
                     evaluateStatement(stmt, state, code);
                 }
             }
@@ -1746,7 +1869,6 @@ function evaluateStatement(
                         shouldBreak = true;
                         break;
                     }
-                    addStep(state, stmt);
                     const result = evaluateStatement(stmt, state, code);
                     if (result && typeof result === 'object') {
                         if ('isReturn' in result) return result;
@@ -1766,7 +1888,7 @@ function evaluateStatement(
                 throw new Error('Maximum loop iterations exceeded. Possible infinite loop.');
             }
 
-            addStep(state, statement);
+            addStep(state, statement, code);
 
             if (t.isBlockStatement(statement.body)) {
                 for (const stmt of statement.body.body) {
@@ -1840,7 +1962,7 @@ function evaluateStatement(
                 if (obj) obj[prop as string] = value;
             }
 
-            addStep(state, statement);
+            addStep(state, statement, code);
 
             // Execute body
             if (t.isBlockStatement(statement.body)) {
@@ -1956,11 +2078,52 @@ function evaluateExpression(
         const left = evaluateExpression(expression.left, state, code);
         const right = evaluateExpression(expression.right, state, code);
 
+        if (expression.operator === '+') {
+            if (left instanceof CPointer && typeof right === 'number') {
+                return left.add(right);
+            }
+            if (typeof left === 'number' && right instanceof CPointer) {
+                return right.add(left);
+            }
+        }
+        if (expression.operator === '-') {
+            if (left instanceof CPointer && typeof right === 'number') {
+                return left.subtract(right);
+            }
+            if (left instanceof CPointer && right instanceof CPointer) {
+                return left.diff(right);
+            }
+        }
+        if (
+            (expression.operator === '==' || expression.operator === '===' || expression.operator === '!=' || expression.operator === '!==') &&
+            (left instanceof CPointer || right instanceof CPointer)
+        ) {
+            const toAddr = (v: unknown): number => {
+                if (v instanceof CPointer) return v.address;
+                if (v === null) return 0;
+                if (typeof v === 'number') return v;
+                return NaN;
+            };
+            const isEqual = toAddr(left) === toAddr(right);
+            return (expression.operator === '==' || expression.operator === '===') ? isEqual : !isEqual;
+        }
+
         switch (expression.operator) {
             case '+': return (left as number) + (right as number);
             case '-': return (left as number) - (right as number);
             case '*': return (left as number) * (right as number);
-            case '/': return (left as number) / (right as number);
+            case '/': {
+                const quotient = (left as number) / (right as number);
+                if (
+                    (state.language === 'c' || state.language === 'java') &&
+                    Number.isInteger(left) &&
+                    Number.isInteger(right) &&
+                    (right as number) !== 0
+                ) {
+                    return Math.trunc(quotient);
+                }
+                return quotient;
+            }
             case '%': return (left as number) % (right as number);
             case '**': return Math.pow(left as number, right as number);
             case '<': return (left as number) < (right as number);
@@ -2000,16 +2163,29 @@ function evaluateExpression(
 
     if (t.isUpdateExpression(expression)) {
         if (t.isIdentifier(expression.argument)) {
-            const current = lookupVariable(state.scope, expression.argument.name) as number;
+            const currentVal = lookupVariable(state.scope, expression.argument.name);
+            if (currentVal instanceof CPointer) {
+                const updated = expression.operator === '++' ? currentVal.add(1) : currentVal.subtract(1);
+                setVariable(state.scope, expression.argument.name, updated);
+                const addr = lookupVariableAddress(state.scope, expression.argument.name);
+                if (addr !== undefined && state.memory) {
+                    try {
+                        state.memory.write(addr, updated.address);
+                    } catch (_e) { /* ignore */ }
+                }
+                return expression.prefix ? updated : currentVal.clone();
+            }
+
+            const current = currentVal as number;
             const newValue = expression.operator === '++' ? current + 1 : current - 1;
             setVariable(state.scope, expression.argument.name, newValue);
 
             // C-specific: Update memory
-            if (state.memory && state.variableAddresses && state.variableAddresses.has(expression.argument.name)) {
+            const addr = lookupVariableAddress(state.scope, expression.argument.name) ?? state.variableAddresses?.get(expression.argument.name);
+            if (state.memory && addr !== undefined) {
                 try {
-                    const addr = state.variableAddresses.get(expression.argument.name)!;
                     state.memory.write(addr, newValue);
-                } catch (e) { /* ignore */ }
+                } catch (_e) { /* ignore */ }
             }
 
             return expression.prefix ? newValue : current;
@@ -2022,45 +2198,40 @@ function evaluateExpression(
         const value = evaluateExpression(expression.right, state, code);
 
         if (t.isIdentifier(expression.left)) {
-            let finalValue = value;
-            if (expression.operator !== '=') {
-                const current = lookupVariable(state.scope, expression.left.name);
-                switch (expression.operator) {
-                    case '+=': finalValue = (current as number) + (value as number); break;
-                    case '-=': finalValue = (current as number) - (value as number); break;
-                    case '*=': finalValue = (current as number) * (value as number); break;
-                    case '/=': finalValue = (current as number) / (value as number); break;
-                    case '%=': finalValue = (current as number) % (value as number); break;
-                    case '**=': finalValue = Math.pow(current as number, value as number); break;
-                    // Bitwise compound assignment
-                    case '&=': finalValue = (current as number) & (value as number); break;
-                    case '|=': finalValue = (current as number) | (value as number); break;
-                    case '^=': finalValue = (current as number) ^ (value as number); break;
-                    case '<<=': finalValue = (current as number) << (value as number); break;
-                    case '>>=': finalValue = (current as number) >> (value as number); break;
-                    case '>>>=': finalValue = (current as number) >>> (value as number); break;
+            const existingVal = lookupVariable(state.scope, expression.left.name);
+            let finalValue = expression.operator === '='
+                ? value
+                : applyCompoundAssignment(expression.operator, existingVal, value);
+
+            if (state.language === 'c' && existingVal instanceof CPointer) {
+                if (finalValue === null || finalValue === 0) {
+                    finalValue = new CPointer(existingVal.type + '*', 0);
+                } else if (typeof finalValue === 'number') {
+                    state.memory?.setBlockType(finalValue, existingVal.type);
+                    finalValue = new CPointer(existingVal.type + '*', finalValue);
                 }
             }
+
             setVariable(state.scope, expression.left.name, finalValue);
 
             // C-specific: Update memory
-            if (state.memory && state.variableAddresses && state.variableAddresses.has(expression.left.name)) {
+            const addr = lookupVariableAddress(state.scope, expression.left.name) ?? state.variableAddresses?.get(expression.left.name);
+            if (state.memory && addr !== undefined) {
                 try {
-                    const addr = state.variableAddresses.get(expression.left.name)!;
                     if (finalValue instanceof CPointer) {
                         state.memory.write(addr, finalValue.address);
                     } else {
                         state.memory.write(addr, finalValue);
                     }
-                } catch (e) { /* ignore */ }
+                } catch (_e) { /* ignore */ }
             }
 
             return finalValue;
         }
 
         if (t.isMemberExpression(expression.left)) {
-            const obj = evaluateExpression(expression.left.object, state, code) as Record<string, unknown>;
-            let prop;
+            const obj = evaluateExpression(expression.left.object, state, code) as any;
+            let prop: unknown;
             if (expression.left.computed) {
                 prop = evaluateExpression(expression.left.property as t.Expression, state, code);
             } else {
@@ -2068,8 +2239,39 @@ function evaluateExpression(
                     ? expression.left.property.name
                     : evaluateExpression(expression.left.property as t.Expression, state, code);
             }
+
+            if (obj instanceof CStructRef && typeof prop === 'string') {
+                const field = obj.def.getField(prop);
+                if (!field) {
+                    throw new Error(`struct ${obj.def.name} has no member named '${prop}'`);
+                }
+                const current = obj.memory.read(obj.address + field.offset);
+                const finalValue = expression.operator === '='
+                    ? value
+                    : applyCompoundAssignment(expression.operator, current, value);
+                writeCMemory(state, obj.address + field.offset, finalValue);
+                return finalValue;
+            }
+
+            if (obj instanceof PythonTuple && typeof prop === 'number') {
+                throw new Error("TypeError: 'tuple' object does not support item assignment");
+            }
+
+            if (obj instanceof PythonList && typeof prop === 'number') {
+                const idx = resolvePythonIndex(obj.items.length, prop);
+                const finalValue = expression.operator === '='
+                    ? value
+                    : applyCompoundAssignment(expression.operator, obj.items[idx], value);
+                obj.items[idx] = finalValue;
+                return finalValue;
+            }
+
             if (obj && typeof obj === 'object') {
-                obj[prop as string] = value;
+                const finalValue = expression.operator === '='
+                    ? value
+                    : applyCompoundAssignment(expression.operator, obj[prop as string], value);
+                obj[prop as string] = finalValue;
+                return finalValue;
             }
             return value;
         }
@@ -2107,31 +2309,41 @@ function evaluateExpression(
     }
 
     if (t.isMemberExpression(expression)) {
-        const obj = evaluateExpression(expression.object, state, code) as Record<string, unknown>;
+        const obj = evaluateExpression(expression.object, state, code) as any;
         const prop = expression.computed
             ? evaluateExpression(expression.property as t.Expression, state, code)
             : t.isIdentifier(expression.property)
                 ? expression.property.name
                 : undefined;
 
-        if (obj && prop !== undefined) {
-            // Intercept string methods for Python
-            // Intercept string methods for Python
+        if (obj !== undefined && obj !== null && prop !== undefined) {
+            if (obj instanceof CStructRef && typeof prop === 'string') {
+                const field = obj.def.getField(prop);
+                if (!field) {
+                    throw new Error(`struct ${obj.def.name} has no member named '${prop}'`);
+                }
+                return obj.memory.read(obj.address + field.offset);
+            }
+
+            // Handle PythonList / PythonTuple computed indexing
+            if (expression.computed && (obj instanceof PythonList || obj instanceof PythonTuple) && typeof prop === 'number') {
+                return obj.items[resolvePythonIndex(obj.items.length, prop)];
+            }
+
+            // Intercept string indexing & methods for Python
             if (typeof obj === 'string') {
-                // Check if runtime has stringMethods (only in Python mode)
                 const runtime = lookupVariable(state.scope, '__pythonRuntime') as any;
+                if (expression.computed && runtime && typeof prop === 'number') {
+                    return obj[resolvePythonIndex(obj.length, prop)];
+                }
                 if (runtime && runtime.stringMethods && typeof prop === 'string' && runtime.stringMethods[prop]) {
                     return (runtime.stringMethods[prop] as Function).bind(null, obj);
                 }
-                // Fallback to JS string methods (e.g. substring)
             }
 
             const value = obj[prop as string];
-            // Handle console.log as special case
             if (typeof value === 'function') {
-                const bound = value.bind(obj);
-                // Also copy properties if needed? Not for now.
-                return bound;
+                return value.bind(obj);
             }
             return value;
         }
@@ -2144,6 +2356,10 @@ function evaluateExpression(
 
     if (t.isArrowFunctionExpression(expression) || t.isFunctionExpression(expression)) {
         return (...args: unknown[]) => {
+            if (state.callStack.length >= MAX_CALL_DEPTH) {
+                throw new Error('Maximum call stack depth exceeded. Possible infinite recursion.');
+            }
+
             const funcScope = createScope(state.scope);
 
             // Bind parameters using helper (supports default values and rest params)
@@ -2165,21 +2381,22 @@ function evaluateExpression(
             state.scope = funcScope;
 
             let returnValue: unknown = undefined;
-
-            if (t.isBlockStatement(expression.body)) {
-                for (const stmt of expression.body.body) {
-                    const res = evaluateStatement(stmt, state, code);
-                    if (res && typeof res === 'object' && 'isReturn' in res) {
-                        returnValue = (res as { isReturn: boolean; value: unknown }).value;
-                        break;
+            try {
+                if (t.isBlockStatement(expression.body)) {
+                    for (const stmt of expression.body.body) {
+                        const res = evaluateStatement(stmt, state, code);
+                        if (res && typeof res === 'object' && 'isReturn' in res) {
+                            returnValue = (res as { isReturn: boolean; value: unknown }).value;
+                            break;
+                        }
                     }
+                } else {
+                    returnValue = evaluateExpression(expression.body as t.Expression, state, code);
                 }
-            } else {
-                returnValue = evaluateExpression(expression.body as t.Expression, state, code);
+            } finally {
+                state.scope = previousScope;
+                state.callStack.pop();
             }
-
-            state.scope = previousScope;
-            state.callStack.pop();
 
             return returnValue;
         };
@@ -2269,21 +2486,23 @@ function evaluateExpression(
                 const previousScope = state.scope;
                 state.scope = funcScope;
 
-                // Visual Step: Highlight the constructor definition line (Entry)
-                addStep(state, ctorMethod);
+                try {
+                    // Visual Step: Highlight the constructor definition line (Entry)
+                    addStep(state, ctorMethod, code);
 
-                // Execute constructor body
-                if (ctorMethod.body) {
-                    for (const stmt of ctorMethod.body.body) {
-                        const result = evaluateStatement(stmt, state, code);
-                        if (result && typeof result === 'object' && 'isReturn' in result) {
-                            break;
+                    // Execute constructor body
+                    if (ctorMethod.body) {
+                        for (const stmt of ctorMethod.body.body) {
+                            const result = evaluateStatement(stmt, state, code);
+                            if (result && typeof result === 'object' && 'isReturn' in result) {
+                                break;
+                            }
                         }
                     }
+                } finally {
+                    state.scope = previousScope;
+                    state.callStack.pop();
                 }
-
-                state.scope = previousScope;
-                state.callStack.pop();
             }
 
             return instance;
@@ -2353,7 +2572,7 @@ function evaluateExpression(
                             const fieldAddr = address + field.offset;
                             try {
                                 return state.memory.read(fieldAddr);
-                            } catch (e) {
+                            } catch (_e) {
                                 // continue searching
                             }
                         }
@@ -2372,10 +2591,7 @@ function evaluateExpression(
                 }
 
                 if (address && state.memory) {
-                    // We don't have type info here easily unless we look it up or pass it.
-                    // CMemory.write might handle it if we pass value?
-                    // For now assume primitive write or use generic write.
-                    state.memory.write(address, val);
+                    writeCMemory(state, address, val);
                 }
                 return val;
             }
@@ -2402,7 +2618,7 @@ function evaluateExpression(
                         const def = state.structDefs.get(structName)!;
                         const field = def.getField(fieldName);
                         if (field) {
-                            state.memory.write(address + field.offset, val);
+                            writeCMemory(state, address + field.offset, val);
                             return val;
                         }
                     }
@@ -2413,9 +2629,9 @@ function evaluateExpression(
                         if (def.hasField(fieldName)) {
                             const field = def.getField(fieldName)!;
                             try {
-                                state.memory.write(address + field.offset, val);
+                                writeCMemory(state, address + field.offset, val);
                                 return val;
-                            } catch (e) { }
+                            } catch (_e) { /* ignore */ }
                         }
                     }
                 }
@@ -2437,13 +2653,17 @@ function evaluateExpression(
                 const arg0 = expression.arguments[0];
                 if (t.isIdentifier(arg0) && state.variableAddresses) {
                     const varName = arg0.name;
-                    // Check if variable exists in scope
-                    // Note: This logic assumes variable is declared.
-                    // We assign a virtual address for visualization/printf purposes.
-                    // This address is NOT backed by real memory read/write yet unless mapped.
+                    const existingAddr = lookupVariableAddress(state.scope, varName);
+                    if (existingAddr !== undefined) {
+                        return existingAddr;
+                    }
+                    const targetScope = findVariableScope(state.scope, varName) || state.scope;
+                    const existingVal = lookupVariable(targetScope, varName);
+                    const allocated = allocateStackVarForScope(targetScope, varName, 'int', existingVal, state);
+                    if (allocated !== undefined) {
+                        return allocated;
+                    }
                     if (!state.variableAddresses.has(varName)) {
-                        // Assign a virtual address in "Data/Stack" segment (e.g., 0x200 - 0xFFF)
-                        // Heap starts at 4096 (0x1000).
                         const nextAddr = 512 + (state.variableAddresses.size * 4);
                         state.variableAddresses.set(varName, nextAddr);
                     }
@@ -2460,17 +2680,21 @@ function evaluateExpression(
                     type = typeArg.value;
                 }
 
+                const pointeeType = type.replace(/\*+$/, '').trim();
                 if (typeof val === 'number') {
+                    if (val > 0 && type.includes('*') && pointeeType && pointeeType !== 'void') {
+                        state.memory?.setBlockType(val, pointeeType);
+                    }
                     return new CPointer(type, val);
                 }
                 if (val instanceof CPointer) {
+                    if (val.address > 0 && type.includes('*') && pointeeType && pointeeType !== 'void') {
+                        state.memory?.setBlockType(val.address, pointeeType);
+                    }
                     return new CPointer(type, val.address);
                 }
                 if (Array.isArray(val) && state.objectAddresses) {
                     if (!state.objectAddresses.has(val)) {
-                        // Assign stable unique address for this array object
-                        // Use a range distinct from likely stack/heap/globals
-                        // e.g. 0x2000 + random
                         state.objectAddresses.set(val, 0x2000 + Math.floor(Math.random() * 10000) * 4);
                     }
                     return new CPointer(type, state.objectAddresses.get(val)!);
@@ -2483,32 +2707,16 @@ function evaluateExpression(
                 const index = evaluateExpression(expression.arguments[1] as t.Expression, state, code) as number;
 
                 if (ptr instanceof CPointer) {
-                    let elemType = ptr.type.endsWith('*') ? ptr.type.slice(0, -1).trim() : ptr.type;
-                    // Handle 'int*' -> 'int', 'char*' -> 'char'
-
-                    let elemSize = 4;
-                    if (elemType === 'char') elemSize = 1;
-                    else if (elemType === 'short') elemSize = 2;
-                    else if (elemType === 'double') elemSize = 8;
-                    else if (state.structDefs) {
-                        const structName = elemType.replace(/^struct\s+/, '');
-                        if (state.structDefs.has(structName)) {
-                            elemSize = state.structDefs.get(structName)!.size;
-                        }
-                    }
-
+                    const elemType = ptr.type.endsWith('*') ? ptr.type.slice(0, -1).trim() : ptr.type;
+                    const elemSize = getCTypeSize(elemType, state.structDefs);
                     const addr = ptr.address + (index * elemSize);
                     return state.memory?.read(addr);
                 }
 
                 if (Array.isArray(ptr)) {
-                    // Safe JS array access
                     return ptr[index];
                 }
                 if (typeof ptr === 'number' && state.memory) {
-                    // Fallback: assume byte access or int access?
-                    // Without type, we guess. cParser usually transforms based on type if it could, but it defers to here.
-                    // Use 1 byte default for untyped pointer arithmetic emulation?
                     return state.memory.read(ptr + index);
                 }
                 return undefined;
@@ -2520,21 +2728,10 @@ function evaluateExpression(
                 const val = evaluateExpression(expression.arguments[2] as t.Expression, state, code);
 
                 if (ptr instanceof CPointer && state.memory) {
-                    let elemType = ptr.type.endsWith('*') ? ptr.type.slice(0, -1).trim() : ptr.type;
-
-                    let elemSize = 4;
-                    if (elemType === 'char') elemSize = 1;
-                    else if (elemType === 'short') elemSize = 2;
-                    else if (elemType === 'double') elemSize = 8;
-                    else if (state.structDefs) {
-                        const structName = elemType.replace(/^struct\s+/, '');
-                        if (state.structDefs.has(structName)) {
-                            elemSize = state.structDefs.get(structName)!.size;
-                        }
-                    }
-
+                    const elemType = ptr.type.endsWith('*') ? ptr.type.slice(0, -1).trim() : ptr.type;
+                    const elemSize = getCTypeSize(elemType, state.structDefs);
                     const addr = ptr.address + (index * elemSize);
-                    state.memory.write(addr, val);
+                    writeCMemory(state, addr, val);
                     return val;
                 }
                 if (Array.isArray(ptr)) {
@@ -2542,7 +2739,7 @@ function evaluateExpression(
                     return val;
                 }
                 if (typeof ptr === 'number' && state.memory) {
-                    state.memory.write(ptr + index, val);
+                    writeCMemory(state, ptr + index, val);
                     return val;
                 }
                 return val;
@@ -2652,22 +2849,24 @@ function evaluateExpression(
                         const previousScope = state.scope;
                         state.scope = funcScope;
 
-                        // Visual Step: Highlight the method definition line (Entry)
-                        addStep(state, method);
-
                         let returnValue: unknown = undefined;
-                        if (method.body) {
-                            for (const stmt of method.body.body) {
-                                const result = evaluateStatement(stmt, state, code);
-                                if (result && typeof result === 'object' && 'isReturn' in result) {
-                                    returnValue = (result as { isReturn: boolean; value: unknown }).value;
-                                    break;
+                        try {
+                            // Visual Step: Highlight the method definition line (Entry)
+                            addStep(state, method, code);
+
+                            if (method.body) {
+                                for (const stmt of method.body.body) {
+                                    const result = evaluateStatement(stmt, state, code);
+                                    if (result && typeof result === 'object' && 'isReturn' in result) {
+                                        returnValue = (result as { isReturn: boolean; value: unknown }).value;
+                                        break;
+                                    }
                                 }
                             }
+                        } finally {
+                            state.scope = previousScope;
+                            state.callStack.pop();
                         }
-
-                        state.scope = previousScope;
-                        state.callStack.pop();
                         return returnValue;
                     }
                 }
@@ -2715,6 +2914,11 @@ function evaluateExpression(
             // Create new scope for function
             const funcScope = createScope(state.scope);
 
+            // C-specific: Push memory stack frame BEFORE allocating parameter stack slots
+            if (state.memory) {
+                state.memory.pushFrame(funcName);
+            }
+
             // Bind parameters using helper (supports default values and rest params)
             bindParameters(funcDecl.params, args, funcScope, state, code);
 
@@ -2729,43 +2933,45 @@ function evaluateExpression(
             funcScope.variables.forEach((value, name) => {
                 frame.variables.set(name, {
                     name,
-                    value,
+                    value: cloneValue(value),
                     type: getVariableType(value),
                 });
             });
             state.callStack.push(frame);
 
-            // C-specific: Push memory stack frame
-            if (state.memory) {
-                state.memory.pushFrame(funcName);
-            }
-
             // Save current scope and switch to function scope
             const previousScope = state.scope;
             state.scope = funcScope;
 
-            // Visual Step: Highlight the function declaration line (Entry)
-            addStep(state, funcDecl);
-
-            // Execute function body
             let returnValue: unknown = undefined;
-            if (funcDecl.body) {
-                for (const stmt of funcDecl.body.body) {
-                    const result = evaluateStatement(stmt, state, code);
-                    if (result && typeof result === 'object' && 'isReturn' in result) {
-                        returnValue = (result as { isReturn: boolean; value: unknown }).value;
-                        break;
+            try {
+                // Visual Step: Highlight the function declaration line (Entry)
+                addStep(state, funcDecl, code);
+
+                // Execute function body
+                if (funcDecl.body) {
+                    for (const stmt of funcDecl.body.body) {
+                        const result = evaluateStatement(stmt, state, code);
+                        if (result && typeof result === 'object' && 'isReturn' in result) {
+                            returnValue = (result as { isReturn: boolean; value: unknown }).value;
+                            break;
+                        }
                     }
                 }
-            }
+            } finally {
+                // Restore scope and pop call frame
+                state.scope = previousScope;
+                state.callStack.pop();
 
-            // Restore scope and pop call frame
-            state.scope = previousScope;
-            state.callStack.pop();
-
-            // C-specific: Pop memory stack frame
-            if (state.memory) {
-                state.memory.popFrame();
+                // C-specific: Pop memory stack frame and release address-to-variable mappings
+                if (state.memory) {
+                    const poppedFrame = state.memory.popFrame();
+                    if (poppedFrame && state.addressToVariable) {
+                        poppedFrame.variables.forEach(v => {
+                            state.addressToVariable!.delete(v.address);
+                        });
+                    }
+                }
             }
 
             return returnValue;

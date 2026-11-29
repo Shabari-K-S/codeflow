@@ -213,6 +213,12 @@
     color: #cbd5e1;
 }
 
+.dock-explanation-pill--error {
+    background: rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+}
+
 .exp-desc {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -423,7 +429,7 @@
         height: 26px;
     }
 
-    .dock-controls-speed {
+    .dock-speed-selector {
         display: none;
     }
 }

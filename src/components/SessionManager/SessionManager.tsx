@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useSessionStore, type SavedSession } from '../../stores/sessionStore';
 import { useStore } from '../../stores/store';
 import { X, Save, Trash2, Play } from 'lucide-react';
@@ -14,6 +14,15 @@ export function SessionManager({ isOpen, onClose }: SessionManagerProps) {
     const { sessions, deleteSession, loadSession, currentSessionId, setCurrentSessionId } = useSessionStore();
     const { loadSessionState } = useStore();
     const [searchTerm, setSearchTerm] = useState('');
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleEscape);
+        return () => window.removeEventListener('keydown', handleEscape);
+    }, [isOpen, onClose]);
 
     const handleLoad = (id: string) => {
         const session = loadSession(id);
@@ -50,94 +59,94 @@ export function SessionManager({ isOpen, onClose }: SessionManagerProps) {
         show: { opacity: 1, x: 0 }
     };
 
-    if (!isOpen) return null;
-
     return (
         <AnimatePresence>
-            <motion.div
-                className="session-manager-overlay"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={onClose}
-            >
+            {isOpen && (
                 <motion.div
-                    className="session-manager-modal"
-                    initial={{ scale: 0.95, opacity: 0, y: 20 }}
-                    animate={{ scale: 1, opacity: 1, y: 0 }}
-                    exit={{ scale: 0.95, opacity: 0, y: 20 }}
-                    onClick={(e) => e.stopPropagation()}
+                    className="session-manager-overlay"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    onClick={onClose}
                 >
-                    <div className="session-manager-header">
-                        <h2>Saved Sessions</h2>
-                        <button className="close-btn" onClick={onClose}>
-                            <X size={20} />
-                        </button>
-                    </div>
-
-                    <div className="session-search">
-                        <input
-                            type="text"
-                            placeholder="Search sessions..."
-                            value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
-                            autoFocus
-                        />
-                    </div>
-
                     <motion.div
-                        className="session-list"
-                        variants={containerVariants}
-                        initial="hidden"
-                        animate="show"
+                        className="session-manager-modal"
+                        initial={{ scale: 0.95, opacity: 0, y: 20 }}
+                        animate={{ scale: 1, opacity: 1, y: 0 }}
+                        exit={{ scale: 0.95, opacity: 0, y: 20 }}
+                        onClick={(e) => e.stopPropagation()}
                     >
-                        {filteredSessions.length === 0 ? (
-                            <div className="empty-state">
-                                <p>No sessions found.</p>
-                            </div>
-                        ) : (
-                            filteredSessions.map((session: SavedSession) => (
-                                <motion.div
-                                    key={session.id}
-                                    variants={itemVariants}
-                                    className={`session-item ${currentSessionId === session.id ? 'active' : ''}`}
-                                    onClick={() => handleLoad(session.id)}
-                                    layoutId={session.id}
-                                >
-                                    <div className="session-info">
-                                        <h3>{session.name}</h3>
-                                        <div className="session-meta">
-                                            <span className="language-tag">{session.language}</span>
-                                            <span className="date">
-                                                {new Date(session.updatedAt).toLocaleDateString()}
-                                            </span>
+                        <div className="session-manager-header">
+                            <h2>Saved Sessions</h2>
+                            <button className="close-btn" onClick={onClose}>
+                                <X size={20} />
+                            </button>
+                        </div>
+
+                        <div className="session-search">
+                            <input
+                                type="text"
+                                placeholder="Search sessions..."
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                autoFocus
+                            />
+                        </div>
+
+                        <motion.div
+                            className="session-list"
+                            variants={containerVariants}
+                            initial="hidden"
+                            animate="show"
+                        >
+                            {filteredSessions.length === 0 ? (
+                                <div className="empty-state">
+                                    <p>No sessions found.</p>
+                                </div>
+                            ) : (
+                                filteredSessions.map((session: SavedSession) => (
+                                    <motion.div
+                                        key={session.id}
+                                        variants={itemVariants}
+                                        className={`session-item ${currentSessionId === session.id ? 'active' : ''}`}
+                                        onClick={() => handleLoad(session.id)}
+                                        layoutId={session.id}
+                                    >
+                                        <div className="session-info">
+                                            <h3>{session.name}</h3>
+                                            <div className="session-meta">
+                                                <span className="language-tag">{session.language}</span>
+                                                <span className="date">
+                                                    {new Date(session.updatedAt).toLocaleDateString()}
+                                                </span>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <div className="session-actions">
-                                        <button
-                                            className="load-btn"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                handleLoad(session.id);
-                                            }}
-                                            title="Load Session"
-                                        >
-                                            <Play size={16} fill="currentColor" />
-                                        </button>
-                                        <button
-                                            className="delete-btn"
-                                            onClick={(e) => handleDelete(session.id, e)}
-                                            title="Delete Session"
-                                        >
-                                            <Trash2 size={16} />
-                                        </button>
-                                    </div>
-                                </motion.div>
-                            ))
-                        )}
+                                        <div className="session-actions">
+                                            <button
+                                                className="load-btn"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleLoad(session.id);
+                                                }}
+                                                title="Load Session"
+                                            >
+                                                <Play size={16} fill="currentColor" />
+                                            </button>
+                                            <button
+                                                className="delete-btn"
+                                                onClick={(e) => handleDelete(session.id, e)}
+                                                title="Delete Session"
+                                            >
+                                                <Trash2 size={16} />
+                                            </button>
+                                        </div>
+                                    </motion.div>
+                                ))
+                            )}
+                        </motion.div>
                     </motion.div>
                 </motion.div>
-            </motion.div>
+            )}
         </AnimatePresence>
     );
 }
@@ -147,20 +156,39 @@ export function SaveSessionModal({ isOpen, onClose }: { isOpen: boolean; onClose
     const { createSession, updateSession, currentSessionId, sessions } = useSessionStore();
     const { code, language, breakpoints } = useStore();
 
+    useEffect(() => {
+        if (!isOpen) {
+            setName('');
+            return;
+        }
+        const currentSession = currentSessionId
+            ? sessions.find((s: SavedSession) => s.id === currentSessionId)
+            : undefined;
+        setName(currentSession?.name ?? '');
+
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleEscape);
+        return () => window.removeEventListener('keydown', handleEscape);
+    }, [isOpen, currentSessionId, sessions, onClose]);
+
     const handleSave = () => {
-        if (!name.trim()) return;
+        const trimmedName = name.trim();
+        if (!trimmedName) return;
 
         // Check if updating existing current session
         if (currentSessionId) {
             const currentSession = sessions.find((s: SavedSession) => s.id === currentSessionId);
-            if (currentSession && currentSession.name === name) {
-                updateSession(currentSessionId, code, Array.from(breakpoints));
+            if (currentSession && currentSession.name === trimmedName) {
+                updateSession(currentSessionId, code, language, Array.from(breakpoints));
+                setName('');
                 onClose();
                 return;
             }
         }
 
-        createSession(name, code, language, Array.from(breakpoints));
+        createSession(trimmedName, code, language, Array.from(breakpoints));
         setName('');
         onClose();
     };

@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { useStore } from '../../stores/store';
 import './PlaybackControls.css';
@@ -35,8 +34,6 @@ const ResetIcon = () => (
 );
 
 export function PlaybackControls() {
-    const intervalRef = useRef<number | null>(null);
-
     const {
         trace,
         currentStepIndex,
@@ -53,35 +50,10 @@ export function PlaybackControls() {
     const totalSteps = trace?.totalSteps || 0;
     const hasTrace = trace !== null && totalSteps > 0;
     const isPlaying = playbackState === 'playing';
-    const isFinished = playbackState === 'finished';
-
-    // Handle auto-play
-    useEffect(() => {
-        if (isPlaying && hasTrace) {
-            const intervalTime = 1000 / speed;
-            intervalRef.current = window.setInterval(() => {
-                const state = useStore.getState();
-                if (state.currentStepIndex >= (state.trace?.totalSteps || 0) - 1) {
-                    state.pause();
-                } else {
-                    state.stepForward();
-                }
-            }, intervalTime);
-
-            return () => {
-                if (intervalRef.current) {
-                    clearInterval(intervalRef.current);
-                }
-            };
-        }
-    }, [isPlaying, speed, hasTrace]);
 
     const handlePlayPause = () => {
         if (isPlaying) {
             pause();
-        } else if (isFinished) {
-            reset();
-            play();
         } else {
             play();
         }
@@ -94,8 +66,8 @@ export function PlaybackControls() {
     return (
         <div className="playback-controls">
             {/* Step Counter */}
-            <div className="playback-controls__counter" title={`Current step ${currentStepIndex + 1} of ${totalSteps}`}>
-                <span className="playback-controls__step">{currentStepIndex + 1}</span>
+            <div className="playback-controls__counter" title={`Current step ${Math.max(1, currentStepIndex + 1)} of ${totalSteps}`}>
+                <span className="playback-controls__step">{Math.max(1, currentStepIndex + 1)}</span>
                 <span className="playback-controls__separator">/</span>
                 <span className="playback-controls__total">{totalSteps}</span>
             </div>

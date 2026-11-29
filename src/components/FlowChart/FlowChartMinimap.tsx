@@ -109,6 +109,10 @@ export function FlowChartMinimap({
                         else if (node.type === 'decision') color = '#f59e0b';
                         else if (node.type === 'loop') color = '#3b82f6';
                         else if (node.type === 'function') color = '#a855f7';
+                        else if (node.type === 'call') color = '#60a5fa';
+                        else if (node.type === 'return') color = '#ec4899';
+                        else if (node.type === 'input') color = '#38bdf8';
+                        else if (node.type === 'output') color = '#34d399';
 
                         return (
                             <rect
@@ -126,17 +130,25 @@ export function FlowChartMinimap({
                 })}
 
                 {/* Viewport tracking frame */}
-                <rect
-                    x={Math.max(0, vpMapX)}
-                    y={Math.max(0, vpMapY)}
-                    width={Math.min(minimapWidth, Math.max(8, vpMapW))}
-                    height={Math.min(minimapHeight, Math.max(6, vpMapH))}
-                    fill="rgba(56, 189, 248, 0.12)"
-                    stroke="#38bdf8"
-                    strokeWidth="1.5"
-                    rx="2"
-                    pointerEvents="none"
-                />
+                {(() => {
+                    const clampedX = Math.max(0, Math.min(minimapWidth - 8, vpMapX));
+                    const clampedY = Math.max(0, Math.min(minimapHeight - 6, vpMapY));
+                    const rightEdge = Math.min(minimapWidth, Math.max(clampedX + 8, vpMapX + vpMapW));
+                    const bottomEdge = Math.min(minimapHeight, Math.max(clampedY + 6, vpMapY + vpMapH));
+                    return (
+                        <rect
+                            x={clampedX}
+                            y={clampedY}
+                            width={Math.max(8, rightEdge - clampedX)}
+                            height={Math.max(6, bottomEdge - clampedY)}
+                            fill="rgba(56, 189, 248, 0.12)"
+                            stroke="#38bdf8"
+                            strokeWidth="1.5"
+                            rx="2"
+                            pointerEvents="none"
+                        />
+                    );
+                })()}
             </svg>
         </div>
     );

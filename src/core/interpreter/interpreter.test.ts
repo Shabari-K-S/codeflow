@@ -297,6 +297,9 @@ describe('PythonTuple', () => {
 });
 
 import { executeCode } from './interpreter';
+import { parseCode } from '../parser/parser';
+import { CODE_EXAMPLES } from '../../data/examples';
+import { safeStringify, formatValuePretty } from '../../utils/visualizerHelpers';
 
 describe('Python String Methods', () => {
     // Helper to execute code and check last output
@@ -433,5 +436,116 @@ console.log(cache.get(2)); // returns -1 (not found)
 `;
         const output = runJS(code);
         expect(output).toEqual(['1', '-1']);
+    });
+
+    it('should support break and continue in loops', () => {
+        const output = runJS(`
+            for (let i = 0; i < 5; i++) {
+                if (i === 1) continue;
+                if (i === 3) break;
+                console.log(i);
+            }
+        `);
+        expect(output).toEqual(['0', '2']);
+    });
+
+    it('should support try-catch-finally', () => {
+        const output = runJS(`
+            try {
+                console.log("Start");
+                throw "Error!";
+            } catch (e) {
+                console.log("Caught " + e.message);
+            } finally {
+                console.log("Finally");
+            }
+        `);
+        expect(output).toEqual(['Start', 'Caught Error!', 'Finally']);
+    });
+
+    it('should support bitwise and compound assignment operators', () => {
+        const output = runJS(`
+            let a = 5;
+            let b = 3;
+            console.log(a & b);
+            console.log(a | b);
+            a += 10;
+            console.log(a);
+        `);
+        expect(output).toEqual(['1', '7', '15']);
+    });
+
+    it('should support default parameters', () => {
+        const output = runJS(`
+            function greet(name = "Guest") {
+                console.log("Hello " + name);
+            }
+            greet();
+            greet("Alice");
+        `);
+        expect(output).toEqual(['Hello Guest', 'Hello Alice']);
+    });
+
+    it('should support rest and spread parameters', () => {
+        const output = runJS(`
+            function sum(...args) {
+                let total = 0;
+                for (let n of args) total += n;
+                return total;
+            }
+            const nums = [1, 2, 3];
+            console.log(sum(...nums));
+            console.log(sum(10, 20));
+        `);
+        expect(output).toEqual(['6', '30']);
+    });
+
+    it('should support array and object destructuring', () => {
+        const output = runJS(`
+            const [x, y] = [10, 20];
+            console.log(x);
+            console.log(y);
+            const { a, b = 5 } = { a: 1 };
+            console.log(a);
+            console.log(b);
+        `);
+        expect(output).toEqual(['10', '20', '1', '5']);
+    });
+
+    it('should fail on JS syntax errors in parseCode and executeCode', () => {
+        const badCode = 'function broken( { return ;';
+        expect(() => parseCode(badCode, 'javascript')).toThrow();
+        const result = executeCode(badCode, 'javascript');
+        expect(result.hasError).toBe(true);
+        expect(result.errorMessage).toBeTruthy();
+    });
+});
+
+describe('Code Examples Suite', () => {
+    it.each(CODE_EXAMPLES)('should execute $id ($language) cleanly', (example) => {
+        const trace = executeCode(example.code, example.language);
+        expect(trace.hasError).toBe(false);
+        expect(trace.output.length).toBeGreaterThan(0);
+        expect(trace.steps.length).toBeGreaterThan(0);
+        expect(trace.steps.some((step) => step.code.length > 0)).toBe(true);
+
+        let prevOutputCount = 0;
+        for (const step of trace.steps) {
+            expect(step.outputCount ?? 0).toBeGreaterThanOrEqual(prevOutputCount);
+            prevOutputCount = step.outputCount ?? 0;
+        }
+    });
+});
+
+describe('Visualizer Helpers Safety', () => {
+    it('should safely format and stringify circular objects', () => {
+        const nodeA: Record<string, unknown> = { name: 'A' };
+        const nodeB: Record<string, unknown> = { name: 'B', prev: nodeA };
+        nodeA.next = nodeB;
+
+        expect(() => safeStringify(nodeA)).not.toThrow();
+        expect(safeStringify(nodeA)).toContain('[Circular]');
+        expect(() => formatValuePretty(nodeA)).not.toThrow();
+        expect(formatValuePretty(nodeA)).toContain('[Circular]');
     });
 });

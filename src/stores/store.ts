@@ -83,10 +83,22 @@ export const useStore = create<CodeFlowState>((set, get) => ({
     currentStepIndex: -1,
     playbackState: 'idle' as PlaybackState,
     speed: 1,
+    runCount: 0,
+    runOutput: null,
+    runError: null,
 
     // === Editor Actions ===
     setCode: (code: string) => {
-        set({ code, flowGraph: null, trace: null, currentStepIndex: -1, playbackState: 'idle' });
+        set({
+            code,
+            flowGraph: null,
+            parseError: null,
+            trace: null,
+            currentStepIndex: -1,
+            playbackState: 'idle',
+            runOutput: null,
+            runError: null,
+        });
     },
 
     setLanguage: (language: 'javascript' | 'python' | 'c' | 'java') => {
@@ -113,10 +125,14 @@ export const useStore = create<CodeFlowState>((set, get) => ({
         set({
             language,
             code: newCode,
+            breakpoints: new Set<number>(),
             flowGraph: null,
+            parseError: null,
             trace: null,
             currentStepIndex: -1,
-            playbackState: 'idle'
+            playbackState: 'idle',
+            runOutput: null,
+            runError: null,
         });
     },
 
@@ -126,10 +142,14 @@ export const useStore = create<CodeFlowState>((set, get) => ({
             language,
             breakpoints: new Set(breakpoints),
             flowGraph: null,
+            parseError: null,
             trace: null,
             currentStepIndex: -1,
-            playbackState: 'idle'
+            playbackState: 'idle',
+            runOutput: null,
+            runError: null,
         });
+        get().visualize();
     },
 
     toggleBreakpoint: (line: number) => {
@@ -148,107 +168,150 @@ export const useStore = create<CodeFlowState>((set, get) => ({
 
     // === Core Actions ===
     visualize: () => {
-        const { code, language } = get();
+        const { code, language, breakpoints } = get();
         try {
             const ast = parseCode(code, language);
             const flowGraph = generateFlowGraph(ast, code, language);
-            set({ flowGraph, parseError: null });
+            const trace = executeCode(code, language, Array.from(breakpoints));
+            set({
+                flowGraph,
+                parseError: null,
+                trace,
+                currentStepIndex: trace.steps.length > 0 ? 0 : -1,
+                playbackState: 'idle',
+                runOutput: null,
+                runError: null,
+            });
         } catch (error) {
             set({
                 flowGraph: null,
-                parseError: error instanceof Error ? error.message : 'Parse error'
+                parseError: error instanceof Error ? error.message : 'Parse error',
+                trace: null,
+                currentStepIndex: -1,
+                playbackState: 'idle',
+                runOutput: null,
+                runError: null,
             });
         }
     },
 
     execute: () => {
-        const { code, language, breakpoints } = get();
-        try {
-            const trace = executeCode(code, language, Array.from(breakpoints));
-            set({
-                trace,
-                currentStepIndex: -1,
-                playbackState: 'idle'
-            });
-        } catch (error) {
-            set({
-                trace: {
-                    steps: [],
-                    totalSteps: 0,
-                    hasError: true,
-                    errorMessage: error instanceof Error ? error.message : 'Execution error',
-                    output: []
-                },
-                currentStepIndex: -1,
-                playbackState: 'idle'
-            });
-        }
+        const { code, language, runCount } = get();
+        const result = executeCode(code, language);
+        set({
+            runOutput: result.output,
+            runError: result.hasError ? (result.errorMessage || 'Execution error') : null,
+            runCount: runCount + 1,
+        });
     },
 
     // === Playback Actions ===
     play: () => {
-        let { trace, currentStepIndex } = get();
-        if (!trace) {
-            get().execute();
-            trace = get().trace;
+        if (!get().flowGraph || !get().trace) {
+            get().visualize();
         }
-        if (currentStepIndex === -1) {
-            currentStepIndex = 0;
-            set({ currentStepIndex: 0 });
-        }
-        if (!trace || currentStepIndex >= trace.totalSteps - 1) {
+        const { trace, currentStepIndex } = get();
+        if (!trace || trace.totalSteps === 0) return;
+
+        const startIndex = (currentStepIndex < 0 || currentStepIndex >= trace.totalSteps - 1)
+            ? 0
+            : currentStepIndex;
+
+        if (trace.totalSteps === 1) {
+            set({ currentStepIndex: 0, playbackState: 'finished', runOutput: null, runError: null });
             return;
         }
-        set({ playbackState: 'playing' });
+        set({ currentStepIndex: startIndex, playbackState: 'playing', runOutput: null, runError: null });
     },
 
     pause: () => {
         set({ playbackState: 'paused' });
     },
 
-    stepForward: () => {
-        let { trace, currentStepIndex, playbackState } = get();
-        if (!trace) {
-            get().execute();
-            trace = get().trace;
-        }
-        if (!trace) return;
-
-        if (currentStepIndex === -1) {
-            set({ currentStepIndex: 0, playbackState: 'paused' });
-            return;
-        }
+    autoAdvanceStep: () => {
+        const { trace, currentStepIndex, playbackState, breakpoints } = get();
+        if (playbackState !== 'playing' || !trace || trace.totalSteps === 0) return;
 
         if (currentStepIndex >= trace.totalSteps - 1) {
             set({ playbackState: 'finished' });
             return;
         }
-        // Only set to paused if not currently playing (manual step)
-        const newState = playbackState === 'playing' ? 'playing' : 'paused';
-        set({ currentStepIndex: currentStepIndex + 1, playbackState: newState });
+
+        const currentLine = trace.steps[currentStepIndex]?.lineNumber ?? -1;
+        const nextIndex = currentStepIndex + 1;
+        const nextLine = trace.steps[nextIndex]?.lineNumber ?? -1;
+        const isAtEnd = nextIndex >= trace.totalSteps - 1;
+
+        if (nextLine > 0 && breakpoints.has(nextLine) && nextLine !== currentLine) {
+            set({ currentStepIndex: nextIndex, playbackState: 'paused' });
+            return;
+        }
+
+        set({
+            currentStepIndex: nextIndex,
+            playbackState: isAtEnd ? 'finished' : 'playing',
+        });
+    },
+
+    stepForward: () => {
+        if (!get().flowGraph || !get().trace) {
+            get().visualize();
+        }
+        const { trace, currentStepIndex } = get();
+        if (!trace || trace.totalSteps === 0) return;
+
+        if (currentStepIndex < 0) {
+            set({
+                currentStepIndex: 0,
+                playbackState: trace.totalSteps === 1 ? 'finished' : 'paused',
+                runOutput: null,
+                runError: null,
+            });
+            return;
+        }
+
+        if (currentStepIndex >= trace.totalSteps - 1) {
+            set({ playbackState: 'finished', runOutput: null, runError: null });
+            return;
+        }
+
+        const nextIndex = currentStepIndex + 1;
+        set({
+            currentStepIndex: nextIndex,
+            playbackState: nextIndex >= trace.totalSteps - 1 ? 'finished' : 'paused',
+            runOutput: null,
+            runError: null,
+        });
     },
 
     stepBackward: () => {
         const { currentStepIndex } = get();
         if (currentStepIndex <= 0) return;
-        set({ currentStepIndex: currentStepIndex - 1, playbackState: 'paused' });
+        set({ currentStepIndex: currentStepIndex - 1, playbackState: 'paused', runOutput: null, runError: null });
     },
 
     jumpToStep: (index: number) => {
-        let { trace } = get();
-        if (!trace) {
-            get().execute();
-            trace = get().trace;
+        if (!get().flowGraph || !get().trace) {
+            get().visualize();
         }
-        if (!trace) return;
+        const { trace } = get();
+        if (!trace || trace.totalSteps === 0) return;
         const clampedIndex = Math.max(0, Math.min(index, trace.totalSteps - 1));
-        set({ currentStepIndex: clampedIndex, playbackState: 'paused' });
+        set({
+            currentStepIndex: clampedIndex,
+            playbackState: clampedIndex >= trace.totalSteps - 1 ? 'finished' : 'paused',
+            runOutput: null,
+            runError: null,
+        });
     },
 
     reset: () => {
+        const { trace } = get();
         set({
-            currentStepIndex: -1,
-            playbackState: 'idle'
+            currentStepIndex: trace && trace.totalSteps > 0 ? 0 : -1,
+            playbackState: 'idle',
+            runOutput: null,
+            runError: null,
         });
     },
 

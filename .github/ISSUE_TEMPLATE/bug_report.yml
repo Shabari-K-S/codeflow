@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a parsing, flowchart, execution, or UI issue in CodeFlow
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve CodeFlow! Please include a short code snippet if the bug happens with specific code.
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      description: Which programming language were you visualizing or running?
+      options:
+        - JavaScript
+        - Python
+        - C
+        - Java
+        - General / UI
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Area / Component
+      options:
+        - Parser / AST
+        - Flowchart Visualization
+        - Step Interpreter
+        - Variable & Memory Inspector
+        - Editor / Controls
+    validations:
+      required: true
+  - type: textarea
+    id: repro_code
+    attributes:
+      label: Minimal Reproducible Code Snippet
+      description: Paste the code that triggers the bug (if applicable).
+      placeholder: |
+        #include <stdio.h>
+        int main() {
+            ...
+        }
+      render: text
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to see?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What happened instead? Include any error message shown in the app or browser console.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser & OS
+      placeholder: "e.g. Chrome 131 on Ubuntu 24.04"

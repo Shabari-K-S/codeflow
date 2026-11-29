@@ -140,17 +140,21 @@ export function SplitPane({
         return () => {
             document.removeEventListener('mousemove', handleMouseMove);
             document.removeEventListener('mouseup', handleMouseUp);
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
         };
     }, [isDragging, direction, getContainerSize, minSizes, maxSizes, onResize]);
 
-    // Handle double-click to reset
+    // Handle double-click to reset to default sizes
     const handleDoubleClick = useCallback(
         () => {
-            const resetSizes = getInitialSizes();
+            const resetSizes = defaultSizes && defaultSizes.length === childCount
+                ? defaultSizes
+                : Array(childCount).fill(100 / childCount);
             setSizes(resetSizes);
             onResize?.(resetSizes);
         },
-        [getInitialSizes, onResize]
+        [defaultSizes, childCount, onResize]
     );
 
     // Handle keyboard navigation
@@ -194,7 +198,7 @@ export function SplitPane({
                         className="split-pane__pane"
                         style={{
                             [direction === 'horizontal' ? 'width' : 'height']:
-                                `calc(${sizes[i]}% - ${((childCount - 1) * 4) / childCount}px)`,
+                                `calc(${sizes[i]}% - ${((childCount - 1) * 6) / childCount}px)`,
                         }}
                     >
                         {child}

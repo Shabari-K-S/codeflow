@@ -376,6 +376,19 @@ export class CMemory {
     }
 
     /**
+     * Update the recorded type for an existing heap block (e.g., on pointer cast)
+     */
+    setBlockType(address: number, type: string): void {
+        if (!type) return;
+        const blockStart = this.addressToBlock.get(address);
+        if (blockStart === undefined) return;
+        const block = this.heap.get(blockStart);
+        if (block && !block.stack && (block.type === 'void' || !block.type)) {
+            block.type = type;
+        }
+    }
+
+    /**
      * Read multiple values (for arrays)
      */
     readArray(address: number, count: number): any[] {
@@ -440,6 +453,17 @@ export class CMemory {
         }
 
         const frame = this.stackFrames[this.stackFrames.length - 1];
+        const existing = frame.variables.get(name);
+        if (existing && existing.size === size) {
+            existing.type = type;
+            const existingBlock = this.heap.get(existing.address);
+            if (existingBlock) {
+                existingBlock.type = type;
+                existingBlock.data.fill(0);
+            }
+            return existing.address;
+        }
+
         this.currentStackAddress -= size;
 
         const address = this.currentStackAddress;
@@ -617,11 +641,14 @@ export class CMemory {
         leakCount: number;
         leakBytes: number;
     } {
+        let heapBlocks = 0;
         let activeBlocks = 0;
         let freedBlocks = 0;
         let leakBytes = 0;
 
         this.heap.forEach((block) => {
+            if (block.stack) return;
+            heapBlocks++;
             if (block.freed) {
                 freedBlocks++;
             } else {
@@ -631,7 +658,7 @@ export class CMemory {
         });
 
         return {
-            heapBlocks: this.heap.size,
+            heapBlocks,
             activeBlocks,
             freedBlocks,
             totalAllocated: this.getTotalAllocated() + this.getTotalFreed(),

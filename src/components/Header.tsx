@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useStore } from '../stores/store';
 import { PlaybackControls } from './Controls/PlaybackControls';
 import { SessionManager, SaveSessionModal } from './SessionManager/SessionManager';
 import { ExamplesModal } from './Examples/ExamplesModal';
+import { GitHubIcon } from './GitHubIcon';
 import {
     Play,
     SquareActivity,
@@ -18,11 +20,31 @@ import {
 import './Header.css';
 
 export function Header() {
-    const { language, setLanguage, visualize, execute, flowGraph, trace } = useStore();
+    const navigate = useNavigate();
+    const { code, language, setLanguage, visualize, execute, flowGraph, trace, runError } = useStore();
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const [isSessionManagerOpen, setIsSessionManagerOpen] = useState(false);
     const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
     const [isExamplesOpen, setIsExamplesOpen] = useState(false);
+    const dropdownRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!isDropdownOpen) return;
+        const handleOutsideClick = (e: MouseEvent) => {
+            if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+                setIsDropdownOpen(false);
+            }
+        };
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setIsDropdownOpen(false);
+        };
+        document.addEventListener('mousedown', handleOutsideClick);
+        window.addEventListener('keydown', handleEscape);
+        return () => {
+            document.removeEventListener('mousedown', handleOutsideClick);
+            window.removeEventListener('keydown', handleEscape);
+        };
+    }, [isDropdownOpen]);
 
     const handleVisualize = () => {
         visualize();
@@ -63,7 +85,7 @@ export function Header() {
             <header className="header">
                 {/* LEFT SECTION: Brand & File Controls */}
                 <div className="header__left">
-                    <div className="header__brand">
+                    <div className="header__brand" onClick={() => navigate('/')} title="Back to Home">
                         <motion.div
                             className="header__logo"
                             whileHover={{ rotate: 360 }}
@@ -74,7 +96,7 @@ export function Header() {
                         <h1 className="header__title">
                             Code<span className="header__title-accent">Flow</span>
                         </h1>
-                        <span className="header__version">v2.1</span>
+                        <span className="header__version">v1.1</span>
                     </div>
 
                     <div className="header__divider"></div>
@@ -116,11 +138,10 @@ export function Header() {
                 <div className="header__right">
                     <div className="header__controls">
                         {/* Language Selector */}
-                        <div className="language-selector">
+                        <div className="language-selector" ref={dropdownRef}>
                             <button
                                 className="language-dropdown-trigger"
-                                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                                onBlur={() => setTimeout(() => setIsDropdownOpen(false), 200)}
+                                onClick={() => setIsDropdownOpen((prev) => !prev)}
                                 title="Change programming language"
                             >
                                 <span className="language-icon">{getLangIcon(language)}</span>
@@ -192,10 +213,10 @@ export function Header() {
                             <motion.button
                                 className="action-btn action-btn--run"
                                 onClick={execute}
-                                disabled={!flowGraph}
+                                disabled={!code.trim()}
                                 whileHover={{ scale: 1.02 }}
                                 whileTap={{ scale: 0.98 }}
-                                title={!flowGraph ? 'Visualize code first' : 'Run / Re-run Execution'}
+                                title={!code.trim() ? 'Enter code first' : 'Run Code & Print Output Instantly (Ctrl+Enter)'}
                             >
                                 <Play size={13} fill="currentColor" />
                                 <span>Run</span>
@@ -217,13 +238,24 @@ export function Header() {
                                 <span className="status-badge__label">{trace.totalSteps} steps</span>
                             </span>
                         )}
-                        {trace?.hasError && (
-                            <span className="status-badge status-badge--error" title="Execution Error">
+                        {(trace?.hasError || Boolean(runError)) && (
+                            <span className="status-badge status-badge--error" title={runError || trace?.errorMessage || 'Execution Error'}>
                                 <AlertCircle size={12} strokeWidth={2.5} />
                                 <span className="status-badge__label">Error</span>
                             </span>
                         )}
                     </div>
+
+                    <a
+                        href="https://github.com/Shabari-K-S/codeflow"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-btn action-btn--github"
+                        title="Star or Contribute on GitHub"
+                        aria-label="GitHub Repository"
+                    >
+                        <GitHubIcon size={15} />
+                    </a>
                 </div>
             </header>
 

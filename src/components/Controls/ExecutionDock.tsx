@@ -59,11 +59,25 @@ export function ExecutionDock() {
         }
     }, [currentStepIndex, isExpanded]);
 
+    if (trace?.hasError && totalSteps === 0) {
+        return (
+            <div className="execution-dock">
+                <div className="execution-dock__main">
+                    <div className="dock-explanation-pill dock-explanation-pill--error" style={{ maxWidth: '100%' }}>
+                        <AlertTriangle size={12} />
+                        <span className="exp-desc">{trace.errorMessage || 'Execution failed'}</span>
+                    </div>
+                </div>
+            </div>
+        );
+    }
+
     if (!trace || totalSteps === 0) {
         return null;
     }
 
     const isPlaying = playbackState === 'playing';
+    const clampedStepIndex = Math.max(0, currentStepIndex);
 
     return (
         <div className={`execution-dock ${isExpanded ? 'execution-dock--expanded' : ''}`}>
@@ -74,14 +88,14 @@ export function ExecutionDock() {
                     <button
                         className="dock-btn"
                         onClick={reset}
-                        title="Reset to Beginning (Step 0)"
+                        title="Reset to Step 1"
                     >
                         <RotateCcw size={14} />
                     </button>
                     <button
                         className="dock-btn"
                         onClick={() => jumpToStep(0)}
-                        disabled={currentStepIndex === 0}
+                        disabled={clampedStepIndex === 0}
                         title="Jump to Start"
                     >
                         <SkipBack size={14} />
@@ -89,7 +103,7 @@ export function ExecutionDock() {
                     <button
                         className="dock-btn"
                         onClick={stepBackward}
-                        disabled={currentStepIndex <= 0}
+                        disabled={clampedStepIndex <= 0}
                         title="Step Backward (Left Arrow)"
                     >
                         <span className="dock-arrow">◀</span>
@@ -97,22 +111,22 @@ export function ExecutionDock() {
                     <button
                         className="dock-btn dock-btn--play"
                         onClick={isPlaying ? pause : play}
-                        title={isPlaying ? 'Pause Execution' : 'Play / Continue'}
+                        title={isPlaying ? 'Pause Execution (Space)' : 'Play / Continue (Space)'}
                     >
                         {isPlaying ? <Pause size={15} /> : <Play size={15} />}
                     </button>
                     <button
                         className="dock-btn"
                         onClick={stepForward}
-                        disabled={currentStepIndex >= totalSteps - 1}
-                        title="Step Forward (Right Arrow / Space)"
+                        disabled={clampedStepIndex >= totalSteps - 1}
+                        title="Step Forward (Right Arrow)"
                     >
                         <span className="dock-arrow">▶</span>
                     </button>
                     <button
                         className="dock-btn"
                         onClick={() => jumpToStep(totalSteps - 1)}
-                        disabled={currentStepIndex >= totalSteps - 1}
+                        disabled={clampedStepIndex >= totalSteps - 1}
                         title="Jump to End"
                     >
                         <SkipForward size={14} />
@@ -126,29 +140,35 @@ export function ExecutionDock() {
                             type="range"
                             min={0}
                             max={Math.max(0, totalSteps - 1)}
-                            value={currentStepIndex}
+                            value={clampedStepIndex}
                             onChange={(e) => jumpToStep(Number(e.target.value))}
                             className="dock-scrubber-slider"
                         />
                         {/* Breakpoint markers overlay */}
-                        {Array.from(breakpoints).map((bpLine) => {
-                            const matchingStepIdx = trace.steps.findIndex(s => s.lineNumber === bpLine);
-                            if (matchingStepIdx === -1) return null;
-                            const leftPct = (matchingStepIdx / (totalSteps - 1 || 1)) * 100;
-                            return (
-                                <div
-                                    key={bpLine}
-                                    className="breakpoint-tick"
-                                    style={{ left: `${leftPct}%` }}
-                                    title={`Breakpoint at Line ${bpLine}`}
-                                />
-                            );
+                        {Array.from(breakpoints).flatMap((bpLine) => {
+                            const matches: number[] = [];
+                            for (let i = 0; i < trace.steps.length && matches.length < 40; i++) {
+                                if (trace.steps[i].lineNumber === bpLine) {
+                                    matches.push(i);
+                                }
+                            }
+                            return matches.map((stepIdx) => {
+                                const leftPct = (stepIdx / (totalSteps - 1 || 1)) * 100;
+                                return (
+                                    <div
+                                        key={`${bpLine}-${stepIdx}`}
+                                        className="breakpoint-tick"
+                                        style={{ left: `${leftPct}%` }}
+                                        title={`Breakpoint at Line ${bpLine} (Step ${stepIdx + 1})`}
+                                    />
+                                );
+                            });
                         })}
                     </div>
 
                     <div className="dock-step-badge">
                         <Activity size={12} className="activity-icon" />
-                        <span>Step <strong>{currentStepIndex + 1}</strong> / {totalSteps}</span>
+                        <span>Step <strong>{clampedStepIndex + 1}</strong> / {totalSteps}</span>
                     </div>
                 </div>
 

@@ -18,7 +18,7 @@ interface SessionState {
 
     // Actions
     createSession: (name: string, code: string, language: 'javascript' | 'python' | 'c' | 'java', breakpoints: number[]) => void;
-    updateSession: (id: string, code: string, breakpoints: number[]) => void;
+    updateSession: (id: string, code: string, language: 'javascript' | 'python' | 'c' | 'java', breakpoints: number[]) => void;
     deleteSession: (id: string) => void;
     loadSession: (id: string) => SavedSession | undefined;
     setCurrentSessionId: (id: string | null) => void;
@@ -47,11 +47,11 @@ export const useSessionStore = create<SessionState>()(
                 }));
             },
 
-            updateSession: (id, code, breakpoints) => {
+            updateSession: (id, code, language, breakpoints) => {
                 set((state) => ({
                     sessions: state.sessions.map((session) =>
                         session.id === id
-                            ? { ...session, code, breakpoints, updatedAt: Date.now() }
+                            ? { ...session, code, language, breakpoints, updatedAt: Date.now() }
                             : session
                     ),
                 }));

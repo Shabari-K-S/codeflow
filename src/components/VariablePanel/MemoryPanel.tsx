@@ -1,5 +1,4 @@
 import type { MemorySnapshot } from '../../types';
-import './MemoryPanel.css';
 import { motion, AnimatePresence } from 'framer-motion';
 import './MemoryPanel.css';
 
@@ -39,7 +38,11 @@ export function MemoryPanel({ memory }: MemoryPanelProps) {
                                     <span className="memory-addr">0x{frame.address.toString(16)}</span>
                                     <span className="memory-name">{frame.name}</span>
                                     <span className="memory-type">{frame.type}</span>
-                                    <span className="memory-value">{String(frame.value)}</span>
+                                    <span className="memory-value">
+                                        {frame.type.includes('*') && typeof frame.value === 'number'
+                                            ? (frame.value === 0 ? 'NULL' : `0x${frame.value.toString(16).toUpperCase()}`)
+                                            : String(frame.value)}
+                                    </span>
                                 </motion.div>
                             ))
                         )}

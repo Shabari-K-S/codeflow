@@ -67,7 +67,7 @@ export function LandingPage() {
                 <div className="features-container">
                     <FeatureRow
                         title="Multi-Language Editor"
-                        description="Start by writing in your favorite language. Whether it's JavaScript, TypeScript, or Python, our Monaco-powered editor provides intelligent syntax highlighting and a seamless coding experience."
+                        description="Start by writing in your favorite language. Whether it's JavaScript, Python, C, or Java, our Monaco-powered editor provides intelligent syntax highlighting and a seamless coding experience."
                         image="/assets/editor-preview.png"
                         align="left"
                     />
@@ -105,7 +105,7 @@ export function LandingPage() {
                             <div className="card-icon">🏗️</div>
                             <h4>Active Development</h4>
                             <p>
-                                CodeFlow is currently in an early demo phase. Our custom engine for JavaScript, TypeScript, Python, and C is being refined daily. Some complex library functions might still be experimental—we appreciate your patience as we scale.
+                                CodeFlow is currently in an early demo phase. Our custom engine for JavaScript, Python, C, and Java is being refined daily. Some complex library functions might still be experimental—we appreciate your patience as we scale.
                             </p>
                         </div>
                     </motion.div>
@@ -123,7 +123,7 @@ export function LandingPage() {
                                 Found a bug? Have a feature request for the visualizer? We're listening.
                             </p>
                             <a
-                                href="https://github.com/Shabari-K-S/codeflow-feedback/issues"
+                                href="https://github.com/Shabari-K-S/codeflow/issues"
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="github-cta"

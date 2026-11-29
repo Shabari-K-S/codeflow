@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
+import { GitHubIcon } from '../components/GitHubIcon';
 import './LandingNavbar.css';
 
 export function LandingNavbar() {
@@ -10,16 +11,14 @@ export function LandingNavbar() {
     useEffect(() => {
         const handleScroll = () => {
             const isScrolled = window.scrollY > 20;
-            if (isScrolled !== scrolled) {
-                setScrolled(isScrolled);
-            }
+            setScrolled((prev) => (prev === isScrolled ? prev : isScrolled));
         };
 
-        window.addEventListener('scroll', handleScroll);
+        window.addEventListener('scroll', handleScroll, { passive: true });
         return () => {
             window.removeEventListener('scroll', handleScroll);
         };
-    }, [scrolled]);
+    }, []);
 
     return (
         <motion.nav
@@ -66,6 +65,16 @@ export function LandingNavbar() {
                 </div>
 
                 <div className="navbar-actions">
+                    <a
+                        href="https://github.com/Shabari-K-S/codeflow"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="navbar-github"
+                        aria-label="CodeFlow on GitHub"
+                    >
+                        <GitHubIcon size={16} />
+                        <span>GitHub</span>
+                    </a>
                     <motion.button
                         className="navbar-cta"
                         onClick={() => navigate('/app')}

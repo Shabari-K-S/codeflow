@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useStore } from '../../stores/store';
 import { MemoryPanel } from './MemoryPanel';
+import { areValuesEqual, safeStringify } from '../../utils/visualizerHelpers';
 import type { VariableValue } from '../../types';
-import { Layers, Terminal, Database, Box, Copy, Check } from 'lucide-react';
+import { Layers, Terminal, Database, Box, Copy, Check, AlertTriangle } from 'lucide-react';
 import './VariableInspector.css';
 
 function getTypeColor(type: string): string {
@@ -13,7 +14,14 @@ function getTypeColor(type: string): string {
         case 'boolean': return '#fb923c';
         case 'undefined': return '#64748b';
         case 'null': return '#64748b';
-        case 'array': return '#c084fc';
+        case 'pointer': return '#22d3ee';
+        case 'array':
+        case 'list': return '#c084fc';
+        case 'tuple': return '#a78bfa';
+        case 'set': return '#38bdf8';
+        case 'dict':
+        case 'map':
+        case 'struct':
         case 'object': return '#facc15';
         case 'function': return '#f472b6';
         default: return '#94a3b8';
@@ -37,12 +45,29 @@ function ArrayVisualizer({ arr }: { arr: unknown[] }) {
 
 function VariableItem({ variable, isNew }: { variable: VariableValue; isNew: boolean }) {
     const [copied, setCopied] = useState(false);
+    const copyTimerRef = useRef<number | null>(null);
     const isArray = Array.isArray(variable.value);
 
-    const handleCopy = () => {
-        navigator.clipboard.writeText(JSON.stringify(variable.value, null, 2));
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current) {
+                window.clearTimeout(copyTimerRef.current);
+            }
+        };
+    }, []);
+
+    const handleCopy = async () => {
+        const text = safeStringify(variable.value, 2);
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                setCopied(true);
+                if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+            }
+        } catch {
+            // Clipboard access may fail in insecure contexts
+        }
     };
 
     return (
@@ -79,7 +104,7 @@ function VariableItem({ variable, isNew }: { variable: VariableValue; isNew: boo
                 <ArrayVisualizer arr={variable.value as unknown[]} />
             ) : (
                 <div className="variable-item__value">
-                    <code>{JSON.stringify(variable.value)}</code>
+                    <code>{safeStringify(variable.value)}</code>
                 </div>
             )}
         </motion.div>
@@ -87,33 +112,139 @@ function VariableItem({ variable, isNew }: { variable: VariableValue; isNew: boo
 }
 
 export function VariableInspector() {
-    const { trace, currentStepIndex } = useStore();
+    const { trace, currentStepIndex, playbackState, runCount, runOutput, runError } = useStore();
+    const [copiedOutput, setCopiedOutput] = useState(false);
+    const [isConsoleFlashing, setIsConsoleFlashing] = useState(false);
+    const consoleContentRef = useRef<HTMLDivElement | null>(null);
+    const copyOutputTimerRef = useRef<number | null>(null);
 
     const { variables, callStack, output, memory } = useMemo(() => {
-        if (!trace || currentStepIndex < 0 || currentStepIndex >= trace.steps.length) {
-            return { variables: [], callStack: [], output: [], memory: undefined };
+        const instantOutput = runOutput !== null
+            ? runOutput.flatMap(entry => entry.split('\n'))
+            : null;
+
+        if (!trace) {
+            return { variables: [], callStack: [], output: instantOutput ?? [], memory: undefined };
+        }
+
+        const isAtEnd = playbackState === 'finished' || (trace.steps.length > 0 && currentStepIndex >= trace.steps.length - 1);
+
+        if (currentStepIndex < 0 || currentStepIndex >= trace.steps.length) {
+            const fallbackOutput = instantOutput ?? ((isAtEnd || trace.hasError)
+                ? trace.output.flatMap(entry => entry.split('\n'))
+                : []);
+            return { variables: [], callStack: [], output: fallbackOutput, memory: undefined };
         }
 
         const step = trace.steps[currentStepIndex];
         const prevStep = currentStepIndex > 0 ? trace.steps[currentStepIndex - 1] : null;
 
-        // Mark new/changed variables
+        // Mark new/changed variables using deep equality
         const prevVarMap = new Map(prevStep?.variables.map(v => [v.name, v.value]) || []);
         const varsWithChange = step.variables.map(v => ({
             ...v,
-            changed: !prevVarMap.has(v.name) || prevVarMap.get(v.name) !== v.value,
+            changed: !prevVarMap.has(v.name) || !areValuesEqual(prevVarMap.get(v.name), v.value),
         }));
+
+        const stepOutput = instantOutput ?? (
+            isAtEnd
+                ? trace.output.flatMap(entry => entry.split('\n'))
+                : (step.outputCount !== undefined ? trace.output.slice(0, step.outputCount).flatMap(entry => entry.split('\n')) : [])
+        );
 
         return {
             variables: varsWithChange.filter(v => v.name !== 'console'),
             callStack: step.callStack,
-            output: trace.output.slice(0, currentStepIndex + 1),
+            output: stepOutput,
             memory: step.memory,
         };
-    }, [trace, currentStepIndex]);
+    }, [trace, currentStepIndex, playbackState, runOutput]);
+
+    const displayError = runError || (trace?.hasError ? trace.errorMessage : null);
+
+    useEffect(() => {
+        if (consoleContentRef.current) {
+            consoleContentRef.current.scrollTop = consoleContentRef.current.scrollHeight;
+        }
+    }, [output.length, runCount]);
+
+    useEffect(() => {
+        if (runCount === 0) return;
+        const startId = window.requestAnimationFrame(() => setIsConsoleFlashing(true));
+        const endId = window.setTimeout(() => setIsConsoleFlashing(false), 750);
+        return () => {
+            window.cancelAnimationFrame(startId);
+            window.clearTimeout(endId);
+        };
+    }, [runCount]);
+
+    useEffect(() => {
+        return () => {
+            if (copyOutputTimerRef.current) {
+                window.clearTimeout(copyOutputTimerRef.current);
+            }
+        };
+    }, []);
+
+    const handleCopyOutput = async () => {
+        if (output.length === 0) return;
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(output.join('\n'));
+                setCopiedOutput(true);
+                if (copyOutputTimerRef.current) window.clearTimeout(copyOutputTimerRef.current);
+                copyOutputTimerRef.current = window.setTimeout(() => setCopiedOutput(false), 1500);
+            }
+        } catch {
+            // Clipboard permission denied or unavailable
+        }
+    };
 
     return (
         <div className="variable-inspector-container">
+            {displayError && (
+                <div className="inspector-error-banner">
+                    <AlertTriangle size={14} className="inspector-error-banner__icon" />
+                    <div className="inspector-error-banner__body">
+                        <strong>Runtime Error</strong>
+                        <span>{displayError}</span>
+                    </div>
+                </div>
+            )}
+
+            {/* Console Output Section (promoted to top for instant Run feedback) */}
+            <div className={`inspector-panel inspector-panel--console ${isConsoleFlashing ? 'inspector-panel--console-active' : ''}`}>
+                <div className="inspector-panel__header">
+                    <Terminal size={14} className="panel-icon" />
+                    <h3>Console Output</h3>
+                    <span className="inspector-panel__count">{output.length}</span>
+                    {output.length > 0 && (
+                        <button
+                            onClick={handleCopyOutput}
+                            className="var-copy-btn"
+                            title="Copy console output"
+                            aria-label="Copy console output"
+                        >
+                            {copiedOutput ? <Check size={11} className="copied-icon" /> : <Copy size={11} />}
+                        </button>
+                    )}
+                </div>
+                <div className="inspector-panel__content inspector-panel__console-content" ref={consoleContentRef}>
+                    {output.length === 0 ? (
+                        <div className="inspector-empty">
+                            <p>No console prints yet — click Run for instant output</p>
+                        </div>
+                    ) : (
+                        output.map((line, index) => (
+                            <div key={index} className="console-line">
+                                <span className="console-line__prefix">&gt;</span>
+                                <span className="console-line__text">{line}</span>
+                            </div>
+                        ))
+                    )}
+                </div>
+            </div>
+
             {/* Variables Section */}
             <div className="inspector-panel">
                 <div className="inspector-panel__header">
@@ -170,29 +301,6 @@ export function VariableInspector() {
                                 </motion.div>
                             ))}
                         </div>
-                    )}
-                </div>
-            </div>
-
-            {/* Console Output Section */}
-            <div className="inspector-panel inspector-panel--console">
-                <div className="inspector-panel__header">
-                    <Terminal size={14} className="panel-icon" />
-                    <h3>Console Output</h3>
-                    <span className="inspector-panel__count">{output.length}</span>
-                </div>
-                <div className="inspector-panel__content inspector-panel__console-content">
-                    {output.length === 0 ? (
-                        <div className="inspector-empty">
-                            <p>No console prints</p>
-                        </div>
-                    ) : (
-                        output.map((line, index) => (
-                            <div key={index} className="console-line">
-                                <span className="console-line__prefix">&gt;</span>
-                                <span className="console-line__text">{line}</span>
-                            </div>
-                        ))
                     )}
                 </div>
             </div>

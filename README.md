@@ -2,66 +2,93 @@
 
 # CodeFlow 🌊
 
-**See your code come to life.**
-*A powerful, real-time code execution visualizer that transforms static code into dynamic, interactive flowcharts.*
+**See your code come to life.**  
+*A real-time code execution visualizer that transforms source code into dynamic, interactive flowcharts.*
 
-![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![CI](https://github.com/Shabari-K-S/codeflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Shabari-K-S/codeflow/actions/workflows/ci.yml)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-7.0-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
 
-[**Visit the App**](https://codeflow-app.vercel.app) • [**Report a Bug**](https://github.com/Shabari-K-S/codeflow-feedback/issues)
+[**Visit the App**](https://codeflow-app.vercel.app) • [**Report an Issue**](https://github.com/Shabari-K-S/codeflow/issues) • [**Contributing**](CONTRIBUTING.md)
+
 </div>
 
 ---
 
 ## 📖 Overview
 
-**CodeFlow** is designed to bridge the gap between reading code and understanding its execution. By parsing standard source code, it generates accurate, real-time flowcharts and visualizes the step-by-step execution state.
-
-Whether you are debugging complex logic, teaching algorithms, or simply exploring how code works under the hood, CodeFlow provides the visual context you need.
+**CodeFlow** bridges the gap between reading code and understanding how it executes. By parsing source code into an AST, CodeFlow generates interactive SVG flowcharts and steps through execution state line by line.
 
 ## ✨ Key Features
 
-### 🔍 Deep Execution Visualization
-- **Line-by-Line Tracing**: Watch the instruction pointer move through your code in real-time.
-- **Variable Inspector**: Monitor the state of local/global variables, arrays, and objects as they mutate.
-- **Sandboxed Environment**: Safe execution with support for standard built-ins.
-- **Call Stack Tracking**: Visualize stack frames pushing and popping during function calls.
-- **Execution Timeline**: Scrub through execution history to pinpoint logic errors.
+### 🔍 Execution Visualization
+- **Line-by-Line Tracing**: Watch the active instruction highlight both in the Monaco editor and on the flowchart.
+- **Breakpoints & Playback**: Click line numbers or the gutter margin to toggle breakpoints; play, pause, or step with keyboard shortcuts (`Space`, `←`, `→`).
+- **Variable & Call Stack Inspector**: Inspect variables, arrays, call stack frames, and step-accurate console output.
+- **Execution Scrubber**: Jump to any step or expand the step timeline drawer.
 
 ### 🎨 Dynamic Flowcharts
-- **Auto-Generation**: Instantly converts code into an SVG-based flowchart.
-- **Control Flow**: Visualizes loops (`for`, `while`), conditionals (`if/else`, `switch`), and exception handling (`try/catch`).
-- **Smart Layout**: Automatically arranges nodes for maximum readability.
+- **Auto-Layout**: Converts functions and statements into scoped interactive diagrams via Dagre and D3 zoom/pan.
+- **View Modes**: Switch between `All`, `Control`, `Calls`, and `Mutations` views.
+- **Export**: Download the full flowchart as high-resolution PNG or vector SVG.
 
-### 🛠️ Multi-Language Support
-- 🟨 **JavaScript/TypeScript**: Custom AST interpreter using `@babel/parser`.
-- 🟦 **Python**: Client-side execution powered by `filbert`.
-- ⬜ **C/C++**: Custom memory simulator with support for pointers and `malloc`/`free`.
-- ☕ **Java**: Supported via `java-parser` and a custom Java runtime simulator.
-
----
-
-> [!IMPORTANT]
-> ## 🤝 Community Feedback & Issues
-> We're building **CodeFlow** to help developers learn and build faster. Your feedback is essential to making this tool more reliable.
-
-Found a bug or have a feature idea? Please follow these steps:
-
-1. **Check for duplicates**: Browse [existing issues](https://github.com/Shabari-K-S/codeflow-feedback/issues) first.
-2. **Open a new issue**: Use the [feedback repository](https://github.com/Shabari-K-S/codeflow-feedback/issues/new/choose).
-3. **Share your code**: Include the snippet that caused the issue using **Markdown code blocks**:
-   ````javascript
-   // Paste your code here
-   ````
-4. **Visual Context**: If the flowchart looks incorrect, please **attach a screenshot**! 
-5. **Environment**: Mention your browser (e.g., Chrome, Safari) and OS.
+### 🛠️ Supported Languages
+- 🟨 **JavaScript**: Custom AST interpreter powered by `@babel/parser`.
+- 🐍 **Python**: Client-side parsing via `filbert` with list, dict, set, tuple, and string method support.
+- 🔵 **C**: Custom C parser and virtual stack/heap memory simulator (`malloc`, `calloc`, `free`, pointers, structs).
+- ☕ **Java**: Supported via `java-parser` with classes, methods, and object state simulation.
 
 ---
 
-## 🤖 AI Contribution
-The UI enhancements and component styling in this release were generated by [Google Gemini](https://gemini.google.com).
+## 🚀 Getting Started
+
+### Prerequisites
+- Node.js 20+ and npm
+
+### Local Development
+
+```bash
+git clone https://github.com/Shabari-K-S/codeflow.git
+cd codeflow
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000` in your browser.
+
+### Scripts
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start Vite dev server on port 3000 |
+| `npm run build` | Type-check and build production bundle |
+| `npm run typecheck` | Run TypeScript compiler checks |
+| `npm run lint` | Run ESLint across the codebase |
+| `npm run test:run` | Run all Vitest unit and example tests |
+
+---
+
+## 🗂️ Project Structure
+
+```text
+src/
+├── core/
+│   ├── parser/        # JS, Python, C, and Java parsers -> Babel AST -> FlowGraph
+│   ├── visualizer/    # Dagre component layout and orthogonal edge routing
+│   └── interpreter/   # Step-by-step AST interpreter, C memory model, Java runtime
+├── components/        # Editor, FlowChart, VariableInspector, Controls, Modals
+├── pages/             # Landing page and navigation
+├── stores/            # Zustand workspace and persisted session stores
+├── utils/             # Formatting and step explanation helpers
+└── data/              # Built-in algorithm examples
+```
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request, use [GitHub Issues](https://github.com/Shabari-K-S/codeflow/issues) to report bugs or suggest features, and check [SECURITY.md](SECURITY.md) for security disclosures.
 
 <div align="center">
   <br />

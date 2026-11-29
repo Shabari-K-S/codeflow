@@ -1,0 +1,37 @@
+name: Feature Request
+description: Suggest a new language feature, visualizer improvement, or example algorithm
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Language Support (JS / Python / C / Java)
+        - Flowchart Visualization
+        - Variable & Memory Inspector
+        - Built-in Examples
+        - Developer Experience / UI
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What problem does this solve or what learning experience does it improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in CodeFlow.
+    validations:
+      required: true
+  - type: textarea
+    id: example_code
+    attributes:
+      label: Optional Example Code
+      description: Share sample code that illustrates what you want to visualize.
+      render: text

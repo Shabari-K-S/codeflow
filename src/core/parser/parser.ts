@@ -13,17 +13,22 @@ function generateNodeId(): string {
 
 function getNodeLabel(node: t.Node, language: string = 'javascript', code: string = ''): string {
     if (t.isVariableDeclaration(node)) {
+        if (node.loc && code) {
+            const rawLine = code.split('\n')[node.loc.start.line - 1]?.trim().replace(/;$/, '') || '';
+            if (rawLine) {
+                return rawLine.length > 38 ? rawLine.slice(0, 36) + '…' : rawLine;
+            }
+        }
         const declarations = node.declarations
-            .map(d => {
-                const name = t.isIdentifier(d.id) ? d.id.name : 'var';
-                return name;
-            })
+            .map(d => (t.isIdentifier(d.id) ? d.id.name : 'var'))
             .join(', ');
         return language === 'python' ? declarations : `${node.kind} ${declarations}`;
     }
 
     if (t.isFunctionDeclaration(node) && node.id) {
-        return language === 'python' ? `def ${node.id.name}()` : `function ${node.id.name}()`;
+        if (language === 'python') return `def ${node.id.name}()`;
+        if (language === 'c' || language === 'java') return `${node.id.name}()`;
+        return `function ${node.id.name}()`;
     }
 
     if (t.isIfStatement(node)) {
@@ -67,6 +72,13 @@ function getNodeLabel(node: t.Node, language: string = 'javascript', code: strin
 
     if (t.isExpressionStatement(node)) {
         const expr = node.expression;
+        const isInternalHelper = t.isCallExpression(expr) && t.isIdentifier(expr.callee) && expr.callee.name.startsWith('__');
+        if ((language === 'c' || isInternalHelper) && node.loc && code) {
+            const rawLine = code.split('\n')[node.loc.start.line - 1]?.trim().replace(/;$/, '') || '';
+            if (rawLine) {
+                return rawLine.length > 38 ? rawLine.slice(0, 36) + '…' : rawLine;
+            }
+        }
         if (t.isCallExpression(expr)) {
             if (t.isMemberExpression(expr.callee)) {
                 // Check for Python Runtime Ops mapping (__pythonRuntime.ops.xxx)
@@ -160,7 +172,12 @@ function getNodeType(node: t.Node): FlowNodeType {
     if (t.isReturnStatement(node)) return 'return';
     if (t.isExpressionStatement(node)) {
         const expr = node.expression;
-        if (t.isCallExpression(expr)) return 'call';
+        if (t.isCallExpression(expr)) {
+            if (t.isIdentifier(expr.callee) && expr.callee.name.startsWith('__')) {
+                return 'process';
+            }
+            return 'call';
+        }
     }
     if (t.isClassDeclaration(node)) return 'process';
     if (t.isClassMethod(node)) return 'function';
@@ -205,7 +222,7 @@ export function parseCode(code: string, language: 'javascript' | 'python' | 'c' 
     return parser.parse(code, {
         sourceType: 'module',
         plugins: ['jsx', 'typescript'],
-        errorRecovery: true,
+        errorRecovery: false,
     });
 }
 
@@ -277,12 +294,15 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
             const isRecursive = callsInFunc.includes(funcName);
 
             // Create function entry node
+            const funcLabel = language === 'python'
+                ? `def ${funcName}()${isRecursive ? ' 🔁' : ''}`
+                : (language === 'c' || language === 'java')
+                    ? `${funcName}()${isRecursive ? ' 🔁' : ''}`
+                    : `function ${funcName}()${isRecursive ? ' 🔁' : ''}`;
             const funcNode: FlowNode = {
                 id: generateNodeId(),
                 type: 'function',
-                label: language === 'python'
-                    ? `def ${funcName}()${isRecursive ? ' 🔁' : ''}`
-                    : `function ${funcName}()${isRecursive ? ' 🔁' : ''}`,
+                label: funcLabel,
                 code: getCodeForNode(statement, codeString),
                 lineNumber: statement.loc?.start.line || 0,
                 endLineNumber: statement.loc?.end.line || 0,
@@ -362,6 +382,35 @@ export function generateFlowGraph(ast: t.File, code: string, language: 'javascri
             previousNodeId = getLastNodeId(flowNode, nodes, edges);
         }
     });
+
+    // In C and Java, execution implicitly begins at main()
+    if ((language === 'c' || language === 'java') && functionMap.has('main')) {
+        const mainNode = functionMap.get('main')!;
+        if (!edges.some(e => e.target === mainNode.id && e.type === 'call')) {
+            const mainCallNode: FlowNode = {
+                id: generateNodeId(),
+                type: 'call',
+                label: language === 'java' ? 'Main.main()' : 'main()',
+                code: 'main()',
+                lineNumber: 0,
+            };
+            nodes.push(mainCallNode);
+            edges.push({
+                id: `edge_${previousNodeId}_${mainCallNode.id}`,
+                source: previousNodeId,
+                target: mainCallNode.id,
+                type: 'normal',
+            });
+            edges.push({
+                id: `edge_call_${mainCallNode.id}_${mainNode.id}`,
+                source: mainCallNode.id,
+                target: mainNode.id,
+                type: 'call',
+                label: 'call',
+            });
+            previousNodeId = mainCallNode.id;
+        }
+    }
 
     // Add end node
     nodes.push(endNode);

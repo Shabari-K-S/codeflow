@@ -1,7 +1,7 @@
 import type { FlowNode, FlowEdge } from '../../types';
 
 export const NODE_WIDTH = 140;
-export const NODE_HEIGHT = 44;
+export const NODE_HEIGHT = 46;
 export const HORIZONTAL_SPACING = 160;
 export const VERTICAL_SPACING = 70;
 
@@ -153,10 +153,11 @@ export function removeMergeNodes(nodes: FlowNode[], edges: FlowEdge[]): { nodes:
 import dagre from 'dagre';
 
 function calculateNodeWidth(node: FlowNode): number {
-    if (node.type === 'start' || node.type === 'end') return 120;
+    if (node.type === 'start' || node.type === 'end') return 124;
     const labelStr = node.label || node.code || '';
-    const estWidth = Math.ceil(labelStr.length * 8.2) + 52;
-    return Math.max(160, Math.min(360, estWidth));
+    const extraPadding = node.type === 'decision' ? 88 : 64;
+    const estWidth = Math.ceil(labelStr.length * 7.4) + extraPadding;
+    return Math.max(176, Math.min(380, estWidth));
 }
 
 export function layoutComponent(nodes: FlowNode[], edges: FlowEdge[]): LayoutNode[] {
@@ -165,9 +166,9 @@ export function layoutComponent(nodes: FlowNode[], edges: FlowEdge[]): LayoutNod
     const g = new dagre.graphlib.Graph();
     g.setGraph({
         rankdir: 'TB',
-        nodesep: 50,    // Reduced from 120
-        ranksep: 50,    // Reduced from 100
-        edgesep: 10,    // Reduced from 40
+        nodesep: 50,
+        ranksep: 56,
+        edgesep: 10,
         marginx: 20,
         marginy: 20,
         ranker: 'network-simplex'
@@ -359,7 +360,7 @@ function determineTitle(nodes: FlowNode[]): string {
     const funcNode = nodes.find(n => n.type === 'function');
     if (funcNode) {
         const isRec = funcNode.label.includes('🔁');
-        let name = funcNode.label.replace('function ', '').replace('def ', '').replace('()', '').replace('🔁', '').trim();
+        const name = funcNode.label.replace('function ', '').replace('def ', '').replace('()', '').replace('🔁', '').trim();
         if (name.includes('.')) return `Method: ${name}${isRec ? ' (Recursive 🔄)' : ''}`;
         return `Function: ${name}${isRec ? ' (Recursive 🔄)' : ''}`;
     }

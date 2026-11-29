@@ -36,6 +36,7 @@ export interface FlowEdge {
     target: string;
     label?: string;       // 'true', 'false', 'loop', etc.
     type?: FlowEdgeType;
+    points?: Array<{ x: number; y: number }>;
 }
 
 export interface FlowGraph {
@@ -70,6 +71,7 @@ export interface ExecutionStep {
     variables: VariableValue[];
     callStack: CallFrame[];
     output?: string;           // console.log output
+    outputCount?: number;      // Total outputs emitted up through this step
     error?: string;            // Runtime error
     isBreakpoint?: boolean;
     memory?: MemorySnapshot;
@@ -100,28 +102,9 @@ export interface ExecutionTrace {
     output: string[];          // All console outputs
 }
 
-// === Editor Types ===
-
-export interface Breakpoint {
-    lineNumber: number;
-    enabled: boolean;
-}
-
-export interface EditorState {
-    code: string;
-    language: 'javascript' | 'python' | 'c' | 'java';
-    breakpoints: Breakpoint[];
-    currentLine: number | null;
-}
-
 // === Playback Types ===
 
 export type PlaybackState = 'idle' | 'playing' | 'paused' | 'finished';
-
-export interface PlaybackSettings {
-    speed: number;           // 0.25 to 4.0
-    autoPlay: boolean;
-}
 
 // === Store Types ===
 
@@ -143,6 +126,9 @@ export interface CodeFlowState {
     currentStepIndex: number;
     playbackState: PlaybackState;
     speed: number;
+    runCount: number;
+    runOutput: string[] | null;
+    runError: string | null;
 
     // Actions
     setCode: (code: string) => void;
@@ -156,6 +142,7 @@ export interface CodeFlowState {
     play: () => void;
     pause: () => void;
     stepForward: () => void;
+    autoAdvanceStep: () => void;
     stepBackward: () => void;
     jumpToStep: (index: number) => void;
     reset: () => void;

@@ -1,13 +1,20 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useCallback } from 'react';
 import Editor from '@monaco-editor/react';
 import type { OnMount } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import { useStore } from '../../stores/store';
 import './CodeEditor.css';
 
+const FILE_NAMES: Record<'javascript' | 'python' | 'c' | 'java', string> = {
+    javascript: 'main.js',
+    python: 'main.py',
+    c: 'main.c',
+    java: 'Main.java',
+};
+
 export function CodeEditor() {
     const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
-    const decorationsRef = useRef<string[]>([]);
+    const decorationsCollectionRef = useRef<editor.IEditorDecorationsCollection | null>(null);
 
     const {
         code,
@@ -16,11 +23,66 @@ export function CodeEditor() {
         currentStepIndex,
         trace,
         setCode,
-        toggleBreakpoint,
     } = useStore();
 
-    const handleEditorMount: OnMount = (editor, monaco) => {
-        editorRef.current = editor;
+    const applyDecorations = useCallback(() => {
+        const editorInstance = editorRef.current;
+        if (!editorInstance) return;
+
+        const {
+            breakpoints: currentBreakpoints,
+            currentStepIndex: stepIdx,
+            trace: currentTrace,
+        } = useStore.getState();
+
+        const currentLine =
+            currentTrace && stepIdx >= 0 && stepIdx < currentTrace.steps.length
+                ? currentTrace.steps[stepIdx].lineNumber
+                : -1;
+
+        const decorations: editor.IModelDeltaDecoration[] = [];
+
+        // Add breakpoint decorations
+        currentBreakpoints.forEach((line) => {
+            const isActiveLine = line === currentLine;
+            decorations.push({
+                range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+                options: {
+                    isWholeLine: true,
+                    className: 'breakpoint-line',
+                    glyphMarginClassName: isActiveLine ? undefined : 'breakpoint-glyph',
+                },
+            });
+        });
+
+        // Add current execution line decoration
+        if (currentLine > 0) {
+            decorations.push({
+                range: {
+                    startLineNumber: currentLine,
+                    startColumn: 1,
+                    endLineNumber: currentLine,
+                    endColumn: 1,
+                },
+                options: {
+                    isWholeLine: true,
+                    className: 'execution-line',
+                    glyphMarginClassName: 'execution-glyph',
+                },
+            });
+            editorInstance.revealLineInCenterIfOutsideViewport(currentLine);
+        }
+
+        if (decorationsCollectionRef.current) {
+            decorationsCollectionRef.current.set(decorations);
+        } else {
+            decorationsCollectionRef.current = editorInstance.createDecorationsCollection(decorations);
+        }
+    }, []);
+
+    const handleEditorMount: OnMount = (editorInstance, monaco) => {
+        editorRef.current = editorInstance;
+        decorationsCollectionRef.current = editorInstance.createDecorationsCollection([]);
 
         // Define custom theme
         monaco.editor.defineTheme('codeflow-dark', {
@@ -51,58 +113,27 @@ export function CodeEditor() {
 
         monaco.editor.setTheme('codeflow-dark');
 
-        // Handle gutter clicks for breakpoints
-        editor.onMouseDown((e) => {
-            if (e.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS) {
+        // Handle line number and glyph margin clicks for breakpoints
+        editorInstance.onMouseDown((e) => {
+            if (
+                e.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
+                e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN
+            ) {
                 const lineNumber = e.target.position?.lineNumber;
                 if (lineNumber) {
-                    toggleBreakpoint(lineNumber);
+                    useStore.getState().toggleBreakpoint(lineNumber);
                 }
             }
         });
+
+        // Apply initial decorations on mount / remount
+        applyDecorations();
     };
 
     // Update decorations for current execution line and breakpoints
     useEffect(() => {
-        const editor = editorRef.current;
-        if (!editor) return;
-
-        const decorations: editor.IModelDeltaDecoration[] = [];
-
-        // Add breakpoint decorations
-        breakpoints.forEach(line => {
-            decorations.push({
-                range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
-                options: {
-                    isWholeLine: true,
-                    className: 'breakpoint-line',
-                    glyphMarginClassName: 'breakpoint-glyph',
-                },
-            });
-        });
-
-        // Add current execution line decoration
-        if (trace && currentStepIndex >= 0 && currentStepIndex < trace.steps.length) {
-            const currentLine = trace.steps[currentStepIndex].lineNumber;
-            if (currentLine > 0) {
-                decorations.push({
-                    range: {
-                        startLineNumber: currentLine,
-                        startColumn: 1,
-                        endLineNumber: currentLine,
-                        endColumn: 1,
-                    },
-                    options: {
-                        isWholeLine: true,
-                        className: 'execution-line',
-                        glyphMarginClassName: 'execution-glyph',
-                    },
-                });
-            }
-        }
-
-        decorationsRef.current = editor.deltaDecorations(decorationsRef.current, decorations);
-    }, [breakpoints, currentStepIndex, trace]);
+        applyDecorations();
+    }, [breakpoints, currentStepIndex, trace, applyDecorations]);
 
     return (
         <div className="code-editor">
@@ -110,14 +141,14 @@ export function CodeEditor() {
                 <div className="code-editor__tabs">
                     <div className="code-editor__tab code-editor__tab--active">
                         <span className="code-editor__tab-icon">📄</span>
-                        <span>main.{language === 'javascript' ? 'js' : (language === 'python' ? 'py' : 'c')}</span>
+                        <span>{FILE_NAMES[language]}</span>
                     </div>
                 </div>
             </div>
             <div className="code-editor__content">
                 <Editor
                     height="100%"
-                    language={language === 'javascript' ? 'javascript' : (language === 'python' ? 'python' : 'c')}
+                    language={language}
                     value={code}
                     onChange={(value) => setCode(value || '')}
                     onMount={handleEditorMount}

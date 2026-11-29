@@ -21,12 +21,19 @@ export default defineConfig([
     },
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-unused-vars': 'off',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
       '@typescript-eslint/no-unsafe-function-type': 'off',
       '@typescript-eslint/ban-ts-comment': 'off',
       'no-case-declarations': 'off',
-      'no-empty': 'off',
-      'prefer-const': 'off',
+      'no-empty': ['error', { allowEmptyCatch: true }],
+      'prefer-const': 'error',
       'react-hooks/set-state-in-effect': 'off',
     },
   },

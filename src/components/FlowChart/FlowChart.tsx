@@ -1,7 +1,6 @@
 import { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import * as d3 from 'd3';
 import { motion } from 'framer-motion';
-import { toPng } from 'html-to-image';
 import { useStore } from '../../stores/store';
 
 import './FlowChart.css';
@@ -10,10 +9,11 @@ import { FlowChartNode } from './FlowChartNode';
 import { FlowChartToolbar } from './FlowChartToolbar';
 import { FlowChartMinimap } from './FlowChartMinimap';
 import { FlowChartNodeTooltip } from './FlowChartNodeTooltip';
-import { formatValuePretty } from '../../utils/visualizerHelpers';
+import { areValuesEqual, formatValuePretty } from '../../utils/visualizerHelpers';
 
 export function FlowChart() {
-    const { flowGraph, trace, currentStepIndex, playbackState, jumpToStep, flowViewMode, setFlowViewMode } = useStore();
+    const { code, flowGraph, parseError, trace, currentStepIndex, playbackState, jumpToStep, flowViewMode, setFlowViewMode } = useStore();
+    const sourceLines = useMemo(() => code.split('\n'), [code]);
 
     // State for component positions: { [componentId]: {x, y} }
     const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -47,6 +47,27 @@ export function FlowChart() {
         return -1;
     }, [trace, currentStepIndex]);
 
+    const prevLine = useMemo(() => {
+        if (trace && currentStepIndex > 0 && currentStepIndex < trace.steps.length) {
+            return trace.steps[currentStepIndex - 1].lineNumber;
+        }
+        return -1;
+    }, [trace, currentStepIndex]);
+
+    const isTransitionEdgeActive = useCallback(
+        (sourceLine: number, sourceType: string, targetLine: number) => {
+            if (currentStepIndex < 0 || currentLine <= 0) return false;
+            if (prevLine > 0 && sourceLine === prevLine && targetLine === currentLine) {
+                return true;
+            }
+            if (currentStepIndex === 0 && sourceType === 'start' && targetLine === currentLine) {
+                return true;
+            }
+            return false;
+        },
+        [currentStepIndex, currentLine, prevLine]
+    );
+
     const currentStep = useMemo(() => {
         if (trace && currentStepIndex >= 0 && currentStepIndex < trace.steps.length) {
             return trace.steps[currentStepIndex];
@@ -79,7 +100,9 @@ export function FlowChart() {
         if (!currentStep) return undefined;
         const prevStep = currentStepIndex > 0 && trace ? trace.steps[currentStepIndex - 1] : null;
         const prevVarMap = new Map(prevStep?.variables.map(v => [v.name, v.value]) || []);
-        const changed = currentStep.variables.find(v => v.name !== 'console' && (!prevVarMap.has(v.name) || prevVarMap.get(v.name) !== v.value));
+        const changed = currentStep.variables.find(
+            v => v.name !== 'console' && (!prevVarMap.has(v.name) || !areValuesEqual(prevVarMap.get(v.name), v.value))
+        );
         if (changed) {
             return `${changed.name} = ${formatValuePretty(changed.value)}`;
         }
@@ -128,33 +151,32 @@ export function FlowChart() {
                 setViewTransform({ k: event.transform.k, x: event.transform.x, y: event.transform.y });
             })
             .filter((event) => {
-                // Wheel zooming and touch gestures are always allowed
+                const target = event.target as HTMLElement | SVGElement | null;
+                // Ignore component drag handles or backdrop clicks for zoom/pan (including touch)
+                if (
+                    target?.closest('.component-drag-handle') ||
+                    target?.closest('.component-backdrop') ||
+                    target?.closest('.flowchart-component')
+                ) {
+                    return false;
+                }
+                // Ignore toolbar/controls/minimap clicks
+                if (
+                    target?.closest('button') ||
+                    target?.closest('input') ||
+                    target?.closest('.flowchart__toolbar') ||
+                    target?.closest('.flowchart-minimap')
+                ) {
+                    return false;
+                }
+
+                // Wheel zooming and touch gestures on the canvas are allowed
                 if (event.type === 'wheel') return true;
                 if (event.type.startsWith('touch')) return true;
 
                 if (event.type === 'mousedown' || event.type === 'pointerdown') {
                     // Only primary mouse button (left click)
-                    if (event.button !== 0) return false;
-
-                    const target = event.target as HTMLElement | SVGElement | null;
-                    // Ignore component drag handles or backdrop clicks for zoom/pan
-                    if (
-                        target?.closest('.component-drag-handle') ||
-                        target?.closest('.component-backdrop') ||
-                        target?.closest('.flowchart-component')
-                    ) {
-                        return false;
-                    }
-                    // Ignore toolbar/controls/minimap clicks
-                    if (
-                        target?.closest('button') ||
-                        target?.closest('input') ||
-                        target?.closest('.flowchart__toolbar') ||
-                        target?.closest('.flowchart-minimap')
-                    ) {
-                        return false;
-                    }
-                    return true;
+                    return event.button === 0;
                 }
 
                 return true;
@@ -168,12 +190,11 @@ export function FlowChart() {
         };
     }, [flowGraph]);
 
-    // Initial centering logic - runs only when flowGraph changes or first mounted
+    // Initial centering logic - runs when flowGraph changes and container has non-zero dimensions
     const lastGraphRef = useRef<any>(null);
     useEffect(() => {
         if (!svgRef.current || !zoomBehaviorRef.current || components.length === 0) return;
         if (lastGraphRef.current === flowGraph) return;
-        lastGraphRef.current = flowGraph;
 
         const padding = 100;
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -198,6 +219,7 @@ export function FlowChart() {
         const { width: svgWidth, height: svgHeight } = svgRef.current.getBoundingClientRect();
 
         if (graphWidth > 0 && graphHeight > 0 && svgWidth > 0 && svgHeight > 0) {
+            lastGraphRef.current = flowGraph;
             const scale = Math.min(
                 1,
                 Math.min(svgWidth / graphWidth, svgHeight / graphHeight) * 0.88
@@ -212,7 +234,7 @@ export function FlowChart() {
             setViewTransform({ k: scale, x: initialTransform.x, y: initialTransform.y });
             setZoomLevel(scale);
         }
-    }, [components, flowGraph]);
+    }, [components, flowGraph, svgDimensions]);
 
     // Drag Logic for Component Scopes using smooth window-level Pointer Events
     const [draggingCompId, setDraggingCompId] = useState<string | null>(null);
@@ -402,9 +424,11 @@ export function FlowChart() {
         if (node && event) {
             const rect = svgRef.current?.getBoundingClientRect();
             if (rect) {
+                const rawX = event.clientX - rect.left + 15;
+                const rawY = event.clientY - rect.top + 15;
                 setTooltipPos({
-                    x: event.clientX - rect.left + 15,
-                    y: event.clientY - rect.top + 15,
+                    x: Math.max(8, Math.min(rawX, rect.width - 290)),
+                    y: Math.max(8, Math.min(rawY, rect.height - 160)),
                 });
             }
         } else {
@@ -412,18 +436,96 @@ export function FlowChart() {
         }
     };
 
+    const buildExportSvgElement = (): { svgElement: SVGSVGElement; width: number; height: number } | null => {
+        if (!svgRef.current || components.length === 0) return null;
+
+        const backdropPadding = 44;
+        const margin = 48;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+        components.forEach(comp => {
+            const pos = positions[comp.id] || { x: comp.x, y: comp.y };
+            const halfW = comp.width / 2 + backdropPadding;
+            const halfH = comp.height / 2 + backdropPadding;
+            minX = Math.min(minX, pos.x - halfW);
+            maxX = Math.max(maxX, pos.x + halfW);
+            minY = Math.min(minY, pos.y - halfH - 18);
+            maxY = Math.max(maxY, pos.y + halfH);
+        });
+
+        minX -= margin;
+        maxX += margin;
+        minY -= margin;
+        maxY += margin;
+
+        const exportWidth = Math.max(100, Math.ceil(maxX - minX));
+        const exportHeight = Math.max(100, Math.ceil(maxY - minY));
+
+        const clonedSvg = svgRef.current.cloneNode(true) as SVGSVGElement;
+        clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        clonedSvg.setAttribute('width', String(exportWidth));
+        clonedSvg.setAttribute('height', String(exportHeight));
+        clonedSvg.setAttribute('viewBox', `0 0 ${exportWidth} ${exportHeight}`);
+        clonedSvg.style.width = `${exportWidth}px`;
+        clonedSvg.style.height = `${exportHeight}px`;
+
+        const zoomGroup = clonedSvg.querySelector('g[data-export-zoom-group="true"]') || clonedSvg.querySelector('g');
+        if (zoomGroup) {
+            zoomGroup.setAttribute('transform', `translate(${-minX}, ${-minY})`);
+            const gridRect = zoomGroup.querySelector('.flowchart-grid-rect');
+            if (gridRect) {
+                const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                bgRect.setAttribute('x', String(minX));
+                bgRect.setAttribute('y', String(minY));
+                bgRect.setAttribute('width', String(exportWidth));
+                bgRect.setAttribute('height', String(exportHeight));
+                bgRect.setAttribute('fill', '#020617');
+                zoomGroup.insertBefore(bgRect, gridRect);
+
+                gridRect.setAttribute('x', String(minX));
+                gridRect.setAttribute('y', String(minY));
+                gridRect.setAttribute('width', String(exportWidth));
+                gridRect.setAttribute('height', String(exportHeight));
+            }
+        }
+
+        return { svgElement: clonedSvg, width: exportWidth, height: exportHeight };
+    };
+
     // Export Handlers
     const handleExportPNG = async () => {
-        if (!svgRef.current) return;
+        const exported = buildExportSvgElement();
+        if (!exported) return;
+
         try {
-            const dataUrl = await toPng(svgRef.current as unknown as HTMLElement, {
-                backgroundColor: '#020617',
-                fontEmbedCSS: '',
-                quality: 0.95,
+            const svgData = new XMLSerializer().serializeToString(exported.svgElement);
+            const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+            const url = URL.createObjectURL(svgBlob);
+
+            const img = new Image();
+            await new Promise<void>((resolve, reject) => {
+                img.onload = () => resolve();
+                img.onerror = (err) => reject(err);
+                img.src = url;
             });
+
+            const scale = 2;
+            const canvas = document.createElement('canvas');
+            canvas.width = exported.width * scale;
+            canvas.height = exported.height * scale;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+                ctx.fillStyle = '#020617';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.scale(scale, scale);
+                ctx.drawImage(img, 0, 0, exported.width, exported.height);
+            }
+            URL.revokeObjectURL(url);
+
+            const pngUrl = canvas.toDataURL('image/png');
             const link = document.createElement('a');
             link.download = `codeflow-diagram-${Date.now()}.png`;
-            link.href = dataUrl;
+            link.href = pngUrl;
             link.click();
         } catch (err) {
             console.error('Failed to export flowchart PNG:', err);
@@ -431,8 +533,9 @@ export function FlowChart() {
     };
 
     const handleExportSVG = () => {
-        if (!svgRef.current) return;
-        const svgData = new XMLSerializer().serializeToString(svgRef.current);
+        const exported = buildExportSvgElement();
+        if (!exported) return;
+        const svgData = new XMLSerializer().serializeToString(exported.svgElement);
         const blob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -467,20 +570,28 @@ export function FlowChart() {
                 />
             )}
 
-            {/* Empty state placeholder overlay */}
+            {/* Empty / Parse Error placeholder overlay */}
             {!flowGraph && (
                 <div className="flowchart__placeholder-overlay">
-                    <div className="flowchart__placeholder">
-                        <div className="flowchart__placeholder-icon">
-                            <svg viewBox="0 0 100 100" width="80" height="80">
-                                <rect x="15" y="15" width="70" height="28" rx="8" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
-                                <line x1="50" y1="43" x2="50" y2="60" stroke="currentColor" strokeWidth="2" opacity="0.5" />
-                                <polygon points="50,60 75,75 50,90 25,75" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
-                            </svg>
+                    {parseError ? (
+                        <div className="flowchart__placeholder flowchart__placeholder--error">
+                            <h3>Syntax / Parse Error</h3>
+                            <p className="flowchart__parse-error-msg">{parseError}</p>
+                            <p>Fix the syntax issue in the editor and click <span className="highlight">Visualize</span> again.</p>
                         </div>
-                        <h3>Interactive Visualizer</h3>
-                        <p>Click <span className="highlight">Visualize</span> in the top header or load an algorithm template to explore step-by-step logic.</p>
-                    </div>
+                    ) : (
+                        <div className="flowchart__placeholder">
+                            <div className="flowchart__placeholder-icon">
+                                <svg viewBox="0 0 100 100" width="80" height="80">
+                                    <rect x="15" y="15" width="70" height="28" rx="8" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
+                                    <line x1="50" y1="43" x2="50" y2="60" stroke="currentColor" strokeWidth="2" opacity="0.5" />
+                                    <polygon points="50,60 75,75 50,90 25,75" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="4 4" opacity="0.4" />
+                                </svg>
+                            </div>
+                            <h3>Interactive Visualizer</h3>
+                            <p>Click <span className="highlight">Visualize</span> in the top header or load an algorithm template to explore step-by-step logic.</p>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -529,9 +640,9 @@ export function FlowChart() {
                 </defs>
 
                 {/* Main Zoom and Pan Group Container */}
-                <g ref={zoomGroupRef}>
+                <g ref={zoomGroupRef} data-export-zoom-group="true">
                     {/* Infinite Canvas Grid */}
-                    <rect x="-100000" y="-100000" width="200000" height="200000" fill="url(#grid-dots)" style={{ pointerEvents: 'all' }} />
+                    <rect className="flowchart-grid-rect" x="-100000" y="-100000" width="200000" height="200000" fill="url(#grid-dots)" style={{ pointerEvents: 'all' }} />
 
                     {/* Global Cross-Component Edges */}
                     {(() => {
@@ -558,7 +669,11 @@ export function FlowChart() {
                             const targetLayout = { ...targetInfo.node, x: targetInfo.x, y: targetInfo.y };
                             const { path, labelX, labelY } = generateCrossComponentEdgePath(sourceLayout, targetLayout, edge.type, index);
 
-                            const isActive = currentStepIndex >= 0 && currentLine > 0 && (isReturn ? sourceLayout.lineNumber === currentLine : (sourceLayout.lineNumber === currentLine || targetLayout.lineNumber === currentLine));
+                            const isActive = isTransitionEdgeActive(
+                                sourceLayout.lineNumber,
+                                sourceLayout.type,
+                                targetLayout.lineNumber
+                            );
                             const strokeColor = isActive ? '#38bdf8' : isCall ? '#a855f7' : isReturn ? '#06b6d4' : '#64748b';
                             const markerEnd = isActive ? 'url(#arrow-active)' : isCall ? 'url(#arrow-call)' : isReturn ? 'url(#arrow-return)' : 'url(#arrow)';
 
@@ -617,7 +732,7 @@ export function FlowChart() {
                     {components.map(comp => {
                         const pos = positions[comp.id] || { x: comp.x, y: comp.y };
                         const isSelected = selectedComponentId === comp.id;
-                        const padding = 36;
+                        const padding = 44;
                         const boxWidth = comp.width + padding * 2;
                         const boxHeight = comp.height + padding * 2;
 
@@ -635,8 +750,8 @@ export function FlowChart() {
                                     y={-boxHeight / 2}
                                     width={boxWidth}
                                     height={boxHeight}
-                                    fill="rgba(15, 23, 42, 0.4)"
-                                    stroke={isSelected ? '#38bdf8' : '#334155'}
+                                    fill="rgba(15, 23, 42, 0.55)"
+                                    stroke={isSelected ? '#38bdf8' : '#475569'}
                                     strokeWidth={isSelected ? 1.5 : 1}
                                     strokeDasharray="6 4"
                                     rx="14"
@@ -670,7 +785,7 @@ export function FlowChart() {
                                                 height="26"
                                                 rx="6"
                                                 fill="#0f172a"
-                                                stroke={isSelected ? '#38bdf8' : '#334155'}
+                                                stroke={isSelected ? '#38bdf8' : '#475569'}
                                                 strokeWidth="1.2"
                                             />
                                             <text
@@ -678,7 +793,7 @@ export function FlowChart() {
                                                 y="14"
                                                 textAnchor="middle"
                                                 dominantBaseline="middle"
-                                                fill={isSelected ? '#38bdf8' : '#94a3b8'}
+                                                fill={isSelected ? '#38bdf8' : '#cbd5e1'}
                                                 fontSize="10.5"
                                                 fontWeight="600"
                                                 fontFamily="'JetBrains Mono', monospace"
@@ -713,10 +828,10 @@ export function FlowChart() {
                                                 return null;
                                             }
 
-                                            const edgePoints = (edge as any).points;
+                                            const edgePoints = edge.points;
                                             const staggerIndex = Math.max(0, loopOrRecurseEdges.findIndex(e => e.id === edge.id));
                                             const path = generateEdgePath(source, target, edgePoints, comp.nodes, edge.type, staggerIndex);
-                                            const isActive = currentStepIndex >= 0 && currentLine > 0 && (source.lineNumber === currentLine || target.lineNumber === currentLine);
+                                            const isActive = isTransitionEdgeActive(source.lineNumber, source.type, target.lineNumber);
 
                                             let strokeColor = '#475569';
                                             let markerEnd = 'url(#arrow)';
@@ -826,12 +941,25 @@ export function FlowChart() {
 
                                         const execCount = node.lineNumber > 0 ? (nodeExecutionStats.get(node.lineNumber) || 0) : 0;
 
+                                        let isDimmed = false;
+                                        if (!isActive && !isSearchMatched) {
+                                            if (flowViewMode === 'calls') {
+                                                isDimmed = !['function', 'call', 'return', 'start', 'end'].includes(node.type);
+                                            } else if (flowViewMode === 'mutations') {
+                                                const rawLine = node.lineNumber > 0 ? (sourceLines[node.lineNumber - 1] || '') : '';
+                                                const codeOrLabel = `${node.label} ${node.code} ${rawLine}`;
+                                                const isMutation = /(^|\b)(let|const|var|int|float|double|char|String|boolean)\b|[^=!<>]=[^=]|\+\+|--/.test(codeOrLabel);
+                                                isDimmed = !isMutation && node.type !== 'start' && node.type !== 'end';
+                                            }
+                                        }
+
                                         return (
                                             <FlowChartNode
                                                 key={node.id}
                                                 node={node}
                                                 isActive={isActive || isSearchMatched}
                                                 isSelected={isSelectedNode}
+                                                isDimmed={isDimmed}
                                                 executionCount={execCount}
                                                 evaluatedValue={isActive ? activeEvaluatedValue : undefined}
                                                 onSelect={handleNodeSelect}

@@ -6,6 +6,7 @@ interface FlowChartNodeProps {
     node: LayoutNode;
     isActive: boolean;
     isSelected: boolean;
+    isDimmed?: boolean;
     executionCount?: number;
     evaluatedValue?: string;
     onSelect: (node: LayoutNode) => void;
@@ -16,6 +17,7 @@ export const FlowChartNode = memo(function FlowChartNode({
     node,
     isActive,
     isSelected,
+    isDimmed = false,
     executionCount = 0,
     evaluatedValue,
     onSelect,
@@ -24,13 +26,14 @@ export const FlowChartNode = memo(function FlowChartNode({
     const palette = getNodeStyle(node.type);
     const { x, y, width, height, type, label, lineNumber } = node;
 
-    // Node geometry calculations
     const halfW = width / 2;
     const halfH = height / 2;
+    const fillColor = isActive ? palette.bg : palette.inactiveBg;
+    const strokeColor = isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border;
+    const strokeWidth = isActive ? 2.5 : isSelected ? 2.2 : 1.7;
 
     const renderShape = () => {
         if (type === 'start' || type === 'end') {
-            // Stadium / Capsule pill shape
             const radius = halfH;
             return (
                 <rect
@@ -40,24 +43,23 @@ export const FlowChartNode = memo(function FlowChartNode({
                     height={height}
                     rx={radius}
                     ry={radius}
-                    fill={isActive ? palette.bg : '#0f172a'}
-                    stroke={isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border}
-                    strokeWidth={isActive ? 2.5 : isSelected ? 2 : 1.5}
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth={strokeWidth}
                     filter={isActive ? 'url(#active-glow)' : undefined}
                 />
             );
         }
 
         if (type === 'decision') {
-            // Diamond / Rhombus shape with slightly wider span
             const diamondPoints = `0,${-halfH - 4} ${halfW + 8},0 0,${halfH + 4} ${-halfW - 8},0`;
             return (
                 <>
                     <polygon
                         points={diamondPoints}
-                        fill={isActive ? palette.bg : '#0f172a'}
-                        stroke={isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border}
-                        strokeWidth={isActive ? 2.5 : isSelected ? 2 : 1.5}
+                        fill={fillColor}
+                        stroke={strokeColor}
+                        strokeWidth={strokeWidth}
                         filter={isActive ? 'url(#active-glow)' : undefined}
                     />
                     {/* Branch Out Port Indicators */}
@@ -72,7 +74,6 @@ export const FlowChartNode = memo(function FlowChartNode({
         }
 
         if (type === 'loop') {
-            // Chamfered Hexagonal pill
             const inset = 10;
             const hexPoints = `
                 ${-halfW + inset},${-halfH}
@@ -85,40 +86,15 @@ export const FlowChartNode = memo(function FlowChartNode({
             return (
                 <polygon
                     points={hexPoints}
-                    fill={isActive ? palette.bg : '#0f172a'}
-                    stroke={isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border}
-                    strokeWidth={isActive ? 2.5 : isSelected ? 2 : 1.5}
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth={strokeWidth}
                     filter={isActive ? 'url(#active-glow)' : undefined}
                 />
             );
         }
 
-        if (type === 'function') {
-            // Function Header Card
-            return (
-                <g>
-                    <rect
-                        x={-halfW}
-                        y={-halfH}
-                        width={width}
-                        height={height}
-                        rx="8"
-                        fill={isActive ? palette.bg : '#0f172a'}
-                        stroke={isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border}
-                        strokeWidth={isActive ? 2.5 : isSelected ? 2 : 1.5}
-                        filter={isActive ? 'url(#active-glow)' : undefined}
-                    />
-                    <path
-                        d={`M ${-halfW} ${-halfH + 6} L ${-halfW} ${halfH - 6}`}
-                        stroke={palette.border}
-                        strokeWidth="3.5"
-                        strokeLinecap="round"
-                    />
-                </g>
-            );
-        }
-
-        // Standard Process / Assignment / Return / Call
+        // Function Header & Standard Process / Assignment / Return / Call cards
         return (
             <g>
                 <rect
@@ -127,14 +103,14 @@ export const FlowChartNode = memo(function FlowChartNode({
                     width={width}
                     height={height}
                     rx="8"
-                    fill={isActive ? '#1e293b' : '#0f172a'}
-                    stroke={isActive ? '#38bdf8' : isSelected ? '#a855f7' : palette.border}
-                    strokeWidth={isActive ? 2.5 : isSelected ? 2 : 1.5}
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth={strokeWidth}
                     filter={isActive ? 'url(#active-glow)' : undefined}
                 />
                 <path
-                    d={`M ${-halfW + 1} ${-halfH + 6} L ${-halfW + 1} ${halfH - 6}`}
-                    stroke={palette.border}
+                    d={`M ${-halfW + 4} ${-halfH + 7} L ${-halfW + 4} ${halfH - 7}`}
+                    stroke={palette.accent}
                     strokeWidth="3"
                     strokeLinecap="round"
                 />
@@ -142,9 +118,15 @@ export const FlowChartNode = memo(function FlowChartNode({
         );
     };
 
-    // Format display label dynamically based on container width
+    // Format display label dynamically based on available inner width
+    const availableTextPx =
+        type === 'decision'
+            ? width - 76
+            : type === 'start' || type === 'end'
+                ? width - 44
+                : width - 54;
+    const maxChars = Math.max(10, Math.floor(availableTextPx / 6.8));
     let displayLabel = label;
-    const maxChars = Math.max(28, Math.floor((width - 36) / 7.0));
     if (displayLabel.length > maxChars) {
         displayLabel = displayLabel.slice(0, maxChars - 1) + '…';
     }
@@ -159,7 +141,7 @@ export const FlowChartNode = memo(function FlowChartNode({
             }}
             onMouseEnter={(e) => onHover(node, e)}
             onMouseLeave={() => onHover(null)}
-            style={{ cursor: 'pointer' }}
+            style={{ cursor: 'pointer', opacity: isDimmed ? 0.55 : 1, transition: 'opacity 0.2s ease' }}
         >
             {/* Active Halo Pulse */}
             {isActive && (
@@ -181,12 +163,12 @@ export const FlowChartNode = memo(function FlowChartNode({
 
             {/* Node Icon */}
             <text
-                x={type === 'decision' ? -halfW + 6 : -halfW + 16}
+                x={type === 'decision' ? -halfW + 18 : -halfW + 16}
                 y={1}
                 textAnchor="middle"
                 dominantBaseline="middle"
                 fill={palette.text}
-                fontSize={type === 'function' ? '10' : '12'}
+                fontSize={type === 'function' ? '11' : '12'}
                 fontWeight="700"
                 fontFamily="'JetBrains Mono', monospace"
             >
@@ -195,27 +177,36 @@ export const FlowChartNode = memo(function FlowChartNode({
 
             {/* Node Text Label */}
             <text
-                x={type === 'decision' ? 4 : 8}
+                x={type === 'start' || type === 'end' ? 4 : 6}
                 y={0}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fill={isActive ? '#ffffff' : '#f1f5f9'}
+                fill={isActive ? '#ffffff' : '#f8fafc'}
                 fontSize="11"
-                fontWeight={isActive ? '600' : '500'}
+                fontWeight={isActive ? '700' : '600'}
                 fontFamily="'JetBrains Mono', monospace"
             >
                 {displayLabel}
             </text>
 
-            {/* Line Number Badge (top right) */}
+            {/* Line Number Pill (top-right corner border so it never overlaps text) */}
             {lineNumber > 0 && (
-                <g transform={`translate(${halfW - 10}, ${-halfH + 10})`}>
-                    <circle r="7.5" fill="#020617" stroke="#334155" strokeWidth="1" />
+                <g transform={`translate(${halfW - 8}, ${-halfH})`}>
+                    <rect
+                        x="-10"
+                        y="-7"
+                        width="20"
+                        height="14"
+                        rx="5"
+                        fill="#0f172a"
+                        stroke={palette.border}
+                        strokeWidth="1"
+                    />
                     <text
                         y="0.5"
                         textAnchor="middle"
                         dominantBaseline="middle"
-                        fill="#94a3b8"
+                        fill="#cbd5e1"
                         fontSize="8.5"
                         fontWeight="600"
                         fontFamily="'JetBrains Mono', monospace"
@@ -225,12 +216,12 @@ export const FlowChartNode = memo(function FlowChartNode({
                 </g>
             )}
 
-            {/* Execution Count Pill (if visited > 1) */}
+            {/* Execution Count Pill (bottom-right corner border) */}
             {executionCount > 1 && (
-                <g transform={`translate(${-halfW + 10}, ${halfH - 8})`}>
-                    <rect x="-8" y="-6" width="22" height="12" rx="6" fill="#3b82f6" opacity="0.9" />
+                <g transform={`translate(${halfW - 12}, ${halfH})`}>
+                    <rect x="-12" y="-6" width="24" height="12" rx="6" fill="#2563eb" stroke="#60a5fa" strokeWidth="0.8" />
                     <text
-                        x="3"
+                        x="0"
                         y="0.5"
                         textAnchor="middle"
                         dominantBaseline="middle"

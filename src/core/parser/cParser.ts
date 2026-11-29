@@ -25,16 +25,18 @@ interface Token {
     value: string;
     line: number;
     column: number;
+    endLine?: number;
+    endColumn?: number;
 }
 
 // Location type is handled via 'any' return in createLoc for Babel compatibility
 
 // C Keywords
 const C_KEYWORDS = new Set([
-    'auto', 'break', 'case', 'char', 'const', 'continue', 'default', 'do',
-    'double', 'else', 'enum', 'extern', 'float', 'for', 'goto', 'if',
+    'auto', 'bool', 'break', 'case', 'char', 'const', 'continue', 'default', 'do',
+    'double', 'else', 'enum', 'extern', 'false', 'float', 'for', 'goto', 'if',
     'int', 'long', 'register', 'return', 'short', 'signed', 'sizeof',
-    'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void',
+    'static', 'struct', 'switch', 'true', 'typedef', 'union', 'unsigned', 'void',
     'volatile', 'while', 'malloc', 'free', 'NULL', 'printf', 'scanf'
 ]);
 
@@ -142,7 +144,9 @@ class CLexer {
             type: quote === "'" ? 'CHAR' : 'STRING',
             value,
             line: startLine,
-            column: startColumn
+            column: startColumn,
+            endLine: this.line,
+            endColumn: this.column
         };
     }
 
@@ -179,8 +183,8 @@ class CLexer {
             }
         }
 
-        // Handle type suffixes (f, l, u, etc.)
-        if (/[fFlLuU]/.test(this.peek())) {
+        // Handle type suffixes (f, l, ll, u, ull, etc.)
+        while (/[fFlLuU]/.test(this.peek())) {
             this.advance();
         }
 
@@ -258,14 +262,41 @@ class CLexer {
 class CParser {
     private tokens: Token[] = [];
     private pos: number = 0;
+    private defines = new Map<string, number | string | boolean>();
 
     constructor(code: string) {
+        this.extractDefines(code);
         const lexer = new CLexer(code);
         this.tokens = lexer.tokenize();
     }
 
+    private extractDefines(code: string): void {
+        for (const line of code.split('\n')) {
+            const match = line.match(/^\s*#\s*define\s+([A-Za-z_]\w*)\s+([^\r\n/]+?)(?:\s*\/\/.*)?$/);
+            if (!match) continue;
+            const [, name, rawVal] = match;
+            const val = rawVal.trim();
+            if (/^0[xX][0-9a-fA-F]+[uUlL]*$/.test(val)) {
+                this.defines.set(name, parseInt(val, 16));
+            } else if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?[fFlLuU]*$/.test(val)) {
+                const parsed = (val.includes('.') || /[eE]/.test(val)) ? parseFloat(val) : parseInt(val, 10);
+                this.defines.set(name, parsed);
+            } else if (val === 'true') {
+                this.defines.set(name, true);
+            } else if (val === 'false') {
+                this.defines.set(name, false);
+            } else if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+                this.defines.set(name, val.slice(1, -1));
+            }
+        }
+    }
+
     private peek(offset: number = 0): Token {
         return this.tokens[this.pos + offset] || { type: 'EOF', value: '', line: 0, column: 0 };
+    }
+
+    private prevToken(): Token {
+        return this.tokens[Math.max(0, this.pos - 1)] || { type: 'EOF', value: '', line: 0, column: 0 };
     }
 
     private advance(): Token {
@@ -289,12 +320,15 @@ class CParser {
         const end = endToken || startToken;
         return {
             start: { line: startToken.line, column: startToken.column },
-            end: { line: end.line, column: end.column + end.value.length }
+            end: {
+                line: end.endLine ?? end.line,
+                column: end.endColumn ?? (end.column + end.value.length)
+            }
         };
     }
 
     private isType(): boolean {
-        const types = ['int', 'float', 'double', 'char', 'void', 'long', 'short', 'unsigned', 'signed', 'struct'];
+        const types = ['const', 'int', 'float', 'double', 'char', 'bool', 'void', 'long', 'short', 'unsigned', 'signed', 'struct'];
         return this.match('KEYWORD') && types.includes(this.peek().value);
     }
 
@@ -347,8 +381,9 @@ class CParser {
     private parseType(): string {
         let type = '';
         while (this.isType()) {
-            if (type) type += ' ';
             const token = this.advance();
+            if (token.value === 'const') continue;
+            if (type) type += ' ';
             type += token.value;
 
             // Handle struct Name
@@ -361,7 +396,7 @@ class CParser {
             this.advance();
             type += '*';
         }
-        return type;
+        return type || 'int';
     }
 
     private parseVariableDeclaration(type: string, name: Token, startToken: Token): t.VariableDeclaration {
@@ -385,7 +420,9 @@ class CParser {
 
         const id = t.identifier(name.value);
         id.loc = this.createLoc(name);
+        (id as any).__cType = type;
         const declarator = t.variableDeclarator(id, init);
+        declarator.loc = this.createLoc(name, init ? this.prevToken() : name);
         declarations.push(declarator);
 
         // Handle multiple declarations: int a, b, c;
@@ -402,13 +439,16 @@ class CParser {
             }
             const nextId = t.identifier(nextName.value);
             nextId.loc = this.createLoc(nextName);
-            declarations.push(t.variableDeclarator(nextId, nextInit));
+            (nextId as any).__cType = type;
+            const nextDeclarator = t.variableDeclarator(nextId, nextInit);
+            nextDeclarator.loc = this.createLoc(nextName, nextInit ? this.prevToken() : nextName);
+            declarations.push(nextDeclarator);
         }
 
         this.expect('PUNCTUATION', ';');
 
         const decl = t.variableDeclaration('let', declarations);
-        decl.loc = this.createLoc(startToken, this.peek());
+        decl.loc = this.createLoc(startToken, this.prevToken());
         return decl;
     }
 
@@ -440,13 +480,14 @@ class CParser {
         const id = t.identifier(name.value);
         id.loc = this.createLoc(name);
         const declarator = t.variableDeclarator(id, init);
+        declarator.loc = this.createLoc(name, this.prevToken());
         const decl = t.variableDeclaration('let', [declarator]);
-        decl.loc = this.createLoc(startToken, this.peek());
+        decl.loc = this.createLoc(startToken, this.prevToken());
         return decl;
     }
 
     private parseArrayLiteral(): t.ArrayExpression {
-        this.expect('PUNCTUATION', '{');
+        const startToken = this.expect('PUNCTUATION', '{');
         const elements: t.Expression[] = [];
 
         while (!this.match('PUNCTUATION', '}')) {
@@ -456,8 +497,10 @@ class CParser {
             }
         }
 
-        this.expect('PUNCTUATION', '}');
-        return t.arrayExpression(elements);
+        const endToken = this.expect('PUNCTUATION', '}');
+        const arrExpr = t.arrayExpression(elements);
+        arrExpr.loc = this.createLoc(startToken, endToken);
+        return arrExpr;
     }
 
     private parseFunctionDeclaration(_returnType: string, name: Token, startToken: Token): t.FunctionDeclaration {
@@ -466,12 +509,12 @@ class CParser {
 
         // Parse parameters
         while (!this.match('PUNCTUATION', ')')) {
-            if (this.match('KEYWORD', 'void')) {
+            if (this.match('KEYWORD', 'void') && this.peek(1).value === ')') {
                 this.advance();
                 break;
             }
 
-            this.parseType(); // Parameter type (ignored in AST for simplicity)
+            let paramType = this.parseType();
             const paramName = this.expect('IDENTIFIER');
 
             // Check for array parameter
@@ -481,10 +524,12 @@ class CParser {
                     this.parseExpression(); // Array size
                 }
                 this.expect('PUNCTUATION', ']');
+                paramType += '*';
             }
 
             const param = t.identifier(paramName.value);
             param.loc = this.createLoc(paramName);
+            (param as any).__cType = paramType;
             params.push(param);
 
             if (this.match('PUNCTUATION', ',')) {
@@ -498,7 +543,7 @@ class CParser {
         const id = t.identifier(name.value);
         id.loc = this.createLoc(name);
         const func = t.functionDeclaration(id, params, body);
-        func.loc = this.createLoc(startToken, this.peek());
+        func.loc = this.createLoc(startToken, this.prevToken());
         return func;
     }
 
@@ -561,7 +606,7 @@ class CParser {
         }
 
         const stmt = t.ifStatement(test, consequent, alternate);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -573,9 +618,10 @@ class CParser {
         let init: t.VariableDeclaration | t.Expression | null = null;
         if (!this.match('PUNCTUATION', ';')) {
             if (this.isType()) {
+                const initStart = this.peek();
                 const type = this.parseType();
                 const name = this.expect('IDENTIFIER');
-                init = this.parseVariableDeclarationNoSemi(type, name);
+                init = this.parseVariableDeclarationNoSemi(type, name, initStart);
             } else {
                 init = this.parseExpression();
             }
@@ -599,19 +645,24 @@ class CParser {
         const body = this.parseStatement() || t.emptyStatement();
 
         const stmt = t.forStatement(init, test, update, body);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
-    private parseVariableDeclarationNoSemi(_type: string, name: Token): t.VariableDeclaration {
+    private parseVariableDeclarationNoSemi(type: string, name: Token, startToken: Token): t.VariableDeclaration {
         let init: t.Expression | null = null;
         if (this.match('OPERATOR', '=')) {
             this.advance();
             init = this.parseExpression();
         }
         const id = t.identifier(name.value);
+        id.loc = this.createLoc(name);
+        (id as any).__cType = type;
         const declarator = t.variableDeclarator(id, init);
-        return t.variableDeclaration('let', [declarator]);
+        declarator.loc = this.createLoc(name, init ? this.prevToken() : name);
+        const decl = t.variableDeclaration('let', [declarator]);
+        decl.loc = this.createLoc(startToken, this.prevToken());
+        return decl;
     }
 
     private parseWhileStatement(): t.WhileStatement {
@@ -622,7 +673,7 @@ class CParser {
         const body = this.parseStatement() || t.emptyStatement();
 
         const stmt = t.whileStatement(test, body);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -636,7 +687,7 @@ class CParser {
         this.expect('PUNCTUATION', ';');
 
         const stmt = t.doWhileStatement(test, body);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -673,7 +724,7 @@ class CParser {
 
         this.expect('PUNCTUATION', '}');
         const stmt = t.switchStatement(discriminant, cases);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -686,7 +737,7 @@ class CParser {
         this.expect('PUNCTUATION', ';');
 
         const stmt = t.returnStatement(argument);
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -694,7 +745,7 @@ class CParser {
         const startToken = this.expect('KEYWORD', 'break');
         this.expect('PUNCTUATION', ';');
         const stmt = t.breakStatement();
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
@@ -702,14 +753,17 @@ class CParser {
         const startToken = this.expect('KEYWORD', 'continue');
         this.expect('PUNCTUATION', ';');
         const stmt = t.continueStatement();
-        stmt.loc = this.createLoc(startToken, this.peek());
+        stmt.loc = this.createLoc(startToken, this.prevToken());
         return stmt;
     }
 
     private parseExpressionStatement(): t.ExpressionStatement {
+        const startToken = this.peek();
         const expr = this.parseExpression();
         this.expect('PUNCTUATION', ';');
-        return t.expressionStatement(expr);
+        const stmt = t.expressionStatement(expr);
+        stmt.loc = this.createLoc(startToken, this.prevToken());
+        return stmt;
     }
 
     private parseExpression(): t.Expression {
@@ -717,6 +771,7 @@ class CParser {
     }
 
     private parseAssignment(): t.Expression {
+        const startToken = this.peek();
         const left = this.parseTernary();
 
         const assignOps = ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^='];
@@ -724,158 +779,196 @@ class CParser {
             const op = this.advance().value;
             const right = this.parseAssignment();
 
-            if (op === '=') {
-                // Handle assignment to pointer dereference: *p = val -> __assign_deref(p, val)
-                if (t.isCallExpression(left) && t.isIdentifier(left.callee)) {
-                    if (left.callee.name === '__deref') {
-                        return t.callExpression(t.identifier('__assign_deref'), [left.arguments[0], right]);
-                    }
-                    if (left.callee.name === '__arrow') {
-                        return t.callExpression(t.identifier('__assign_arrow'), [left.arguments[0], left.arguments[1], right]);
-                    }
-                    if (left.callee.name === '__index') {
-                        return t.callExpression(t.identifier('__assign_index'), [left.arguments[0], left.arguments[1], right]);
-                    }
-                }
-                return t.assignmentExpression('=', left as any, right);
+            const valueExpr = op === '='
+                ? right
+                : t.binaryExpression(op.slice(0, -1) as any, t.cloneNode(left, true), right);
+            if (op !== '=') {
+                valueExpr.loc = this.createLoc(startToken, this.prevToken());
             }
-            // Compound assignment: a += b -> a = a + b
-            const binaryOp = op.slice(0, -1) as any;
-            return t.assignmentExpression('=', left as any,
-                t.binaryExpression(binaryOp, left, right));
+
+            if (t.isCallExpression(left) && t.isIdentifier(left.callee)) {
+                if (left.callee.name === '__deref') {
+                    const node = t.callExpression(t.identifier('__assign_deref'), [left.arguments[0], valueExpr]);
+                    node.loc = this.createLoc(startToken, this.prevToken());
+                    return node;
+                }
+                if (left.callee.name === '__arrow') {
+                    const node = t.callExpression(t.identifier('__assign_arrow'), [left.arguments[0], left.arguments[1], valueExpr]);
+                    node.loc = this.createLoc(startToken, this.prevToken());
+                    return node;
+                }
+                if (left.callee.name === '__index') {
+                    const node = t.callExpression(t.identifier('__assign_index'), [left.arguments[0], left.arguments[1], valueExpr]);
+                    node.loc = this.createLoc(startToken, this.prevToken());
+                    return node;
+                }
+            }
+
+            const assignNode = t.assignmentExpression('=', left as any, valueExpr);
+            assignNode.loc = this.createLoc(startToken, this.prevToken());
+            return assignNode;
         }
         return left;
     }
 
     private parseTernary(): t.Expression {
-        let condition = this.parseLogicalOr();
+        const startToken = this.peek();
+        const condition = this.parseLogicalOr();
 
         if (this.match('OPERATOR', '?')) {
             this.advance();
             const consequent = this.parseExpression();
             this.expect('OPERATOR', ':');
             const alternate = this.parseTernary();
-            return t.conditionalExpression(condition, consequent, alternate);
+            const node = t.conditionalExpression(condition, consequent, alternate);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         return condition;
     }
 
     private parseLogicalOr(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseLogicalAnd();
         while (this.match('OPERATOR', '||')) {
             this.advance();
             const right = this.parseLogicalAnd();
             left = t.logicalExpression('||', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseLogicalAnd(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseBitwiseOr();
         while (this.match('OPERATOR', '&&')) {
             this.advance();
             const right = this.parseBitwiseOr();
             left = t.logicalExpression('&&', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseBitwiseOr(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseBitwiseXor();
         while (this.match('OPERATOR', '|') && this.peek(1).value !== '|') {
             this.advance();
             const right = this.parseBitwiseXor();
             left = t.binaryExpression('|', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseBitwiseXor(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseBitwiseAnd();
         while (this.match('OPERATOR', '^')) {
             this.advance();
             const right = this.parseBitwiseAnd();
             left = t.binaryExpression('^', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseBitwiseAnd(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseEquality();
         while (this.match('OPERATOR', '&') && this.peek(1).value !== '&') {
             this.advance();
             const right = this.parseEquality();
             left = t.binaryExpression('&', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseEquality(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseRelational();
         while (this.match('OPERATOR', '==') || this.match('OPERATOR', '!=')) {
             const op = this.advance().value as '==' | '!=';
             const right = this.parseRelational();
             left = t.binaryExpression(op === '==' ? '===' : '!==', left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseRelational(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseShift();
         while (this.match('OPERATOR', '<') || this.match('OPERATOR', '>') ||
             this.match('OPERATOR', '<=') || this.match('OPERATOR', '>=')) {
             const op = this.advance().value as '<' | '>' | '<=' | '>=';
             const right = this.parseShift();
             left = t.binaryExpression(op, left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseShift(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseAdditive();
         while (this.match('OPERATOR', '<<') || this.match('OPERATOR', '>>')) {
             const op = this.advance().value as '<<' | '>>';
             const right = this.parseAdditive();
             left = t.binaryExpression(op, left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseAdditive(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseMultiplicative();
         while (this.match('OPERATOR', '+') || this.match('OPERATOR', '-')) {
             const op = this.advance().value as '+' | '-';
             const right = this.parseMultiplicative();
             left = t.binaryExpression(op, left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseMultiplicative(): t.Expression {
+        const startToken = this.peek();
         let left = this.parseUnary();
         while (this.match('OPERATOR', '*') || this.match('OPERATOR', '/') || this.match('OPERATOR', '%')) {
             const op = this.advance().value as '*' | '/' | '%';
             const right = this.parseUnary();
             left = t.binaryExpression(op, left, right);
+            left.loc = this.createLoc(startToken, this.prevToken());
         }
         return left;
     }
 
     private parseUnary(): t.Expression {
+        const startToken = this.peek();
+
         // Prefix operators
         if (this.match('OPERATOR', '!') || this.match('OPERATOR', '~') ||
             this.match('OPERATOR', '-') || this.match('OPERATOR', '+')) {
             const op = this.advance().value;
             const argument = this.parseUnary();
-            return t.unaryExpression(op as any, argument, true);
+            const node = t.unaryExpression(op as any, argument, true);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         // Increment/Decrement
         if (this.match('OPERATOR', '++') || this.match('OPERATOR', '--')) {
             const op = this.advance().value;
             const argument = this.parseUnary();
-            return t.updateExpression(op as '++' | '--', argument, true);
+            const node = t.updateExpression(op as '++' | '--', argument, true);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         // Pointer dereference
@@ -883,7 +976,9 @@ class CParser {
             this.advance();
             const argument = this.parseUnary();
             // Represent as a call to __deref for the interpreter
-            return t.callExpression(t.identifier('__deref'), [argument]);
+            const node = t.callExpression(t.identifier('__deref'), [argument]);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         // Address-of
@@ -891,7 +986,9 @@ class CParser {
             this.advance();
             const argument = this.parseUnary();
             // Represent as a call to __addr for the interpreter
-            return t.callExpression(t.identifier('__addr'), [argument]);
+            const node = t.callExpression(t.identifier('__addr'), [argument]);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         // sizeof
@@ -903,22 +1000,29 @@ class CParser {
                 const type = this.parseType();
                 this.expect('PUNCTUATION', ')');
                 // Return size based on type (primitives only)
-                const sizes: Record<string, number> = { 'int': 4, 'float': 4, 'double': 8, 'char': 1, 'long': 8, 'short': 2 };
+                const sizes: Record<string, number> = { 'int': 4, 'float': 4, 'double': 8, 'char': 1, 'bool': 1, 'long': 8, 'short': 2 };
                 if (sizes[type]) {
-                    return t.numericLiteral(sizes[type]);
+                    const node = t.numericLiteral(sizes[type]);
+                    node.loc = this.createLoc(startToken, this.prevToken());
+                    return node;
                 }
                 // Defer to runtime for complex types (structs, pointers, etc.)
-                return t.callExpression(t.identifier('__sizeof'), [t.stringLiteral(type)]);
+                const node = t.callExpression(t.identifier('__sizeof'), [t.stringLiteral(type)]);
+                node.loc = this.createLoc(startToken, this.prevToken());
+                return node;
             }
             const expr = this.parseExpression();
             this.expect('PUNCTUATION', ')');
-            return t.callExpression(t.identifier('__sizeof'), [expr]);
+            const node = t.callExpression(t.identifier('__sizeof'), [expr]);
+            node.loc = this.createLoc(startToken, this.prevToken());
+            return node;
         }
 
         return this.parsePostfix();
     }
 
     private parsePostfix(): t.Expression {
+        const startToken = this.peek();
         let expr = this.parsePrimary();
 
         while (true) {
@@ -928,6 +1032,7 @@ class CParser {
                 const index = this.parseExpression();
                 this.expect('PUNCTUATION', ']');
                 expr = t.callExpression(t.identifier('__index'), [expr, index]);
+                expr.loc = this.createLoc(startToken, this.prevToken());
             }
             // Function call
             else if (this.match('PUNCTUATION', '(')) {
@@ -941,12 +1046,14 @@ class CParser {
                 }
                 this.expect('PUNCTUATION', ')');
                 expr = t.callExpression(expr, args);
+                expr.loc = this.createLoc(startToken, this.prevToken());
             }
             // Member access
             else if (this.match('OPERATOR', '.')) {
                 this.advance();
                 const prop = this.expect('IDENTIFIER');
                 expr = t.memberExpression(expr, t.identifier(prop.value), false);
+                expr.loc = this.createLoc(startToken, this.prevToken());
             }
             // Pointer member access (->)
             else if (this.match('OPERATOR', '->')) {
@@ -956,11 +1063,13 @@ class CParser {
                 // This allows interpreter to resolve type at runtime
                 const args = [expr, t.stringLiteral(prop.value)];
                 expr = t.callExpression(t.identifier('__arrow'), args);
+                expr.loc = this.createLoc(startToken, this.prevToken());
             }
             // Post increment/decrement
             else if (this.match('OPERATOR', '++') || this.match('OPERATOR', '--')) {
                 const op = this.advance().value;
                 expr = t.updateExpression(op as '++' | '--', expr, false);
+                expr.loc = this.createLoc(startToken, this.prevToken());
             }
             else {
                 break;
@@ -981,7 +1090,9 @@ class CParser {
                 const type = this.parseType();
                 this.expect('PUNCTUATION', ')');
                 const expr = this.parseUnary();
-                return t.callExpression(t.identifier('__cast'), [expr, t.stringLiteral(type)]);
+                const node = t.callExpression(t.identifier('__cast'), [expr, t.stringLiteral(type)]);
+                node.loc = this.createLoc(token, this.prevToken());
+                return node;
             }
             const expr = this.parseExpression();
             this.expect('PUNCTUATION', ')');
@@ -990,38 +1101,69 @@ class CParser {
 
         // Number
         if (this.match('NUMBER')) {
-            const value = this.advance().value;
+            const numToken = this.advance();
+            const value = numToken.value;
+            let node: t.NumericLiteral;
             if (value.includes('.') || value.includes('e') || value.includes('E')) {
-                return t.numericLiteral(parseFloat(value));
+                node = t.numericLiteral(parseFloat(value));
+            } else if (value.startsWith('0x') || value.startsWith('0X')) {
+                node = t.numericLiteral(parseInt(value, 16));
+            } else {
+                node = t.numericLiteral(parseInt(value, 10));
             }
-            if (value.startsWith('0x') || value.startsWith('0X')) {
-                return t.numericLiteral(parseInt(value, 16));
-            }
-            return t.numericLiteral(parseInt(value, 10));
+            node.loc = this.createLoc(numToken);
+            return node;
         }
 
         // String
         if (this.match('STRING')) {
-            return t.stringLiteral(this.advance().value);
+            const strToken = this.advance();
+            const node = t.stringLiteral(strToken.value);
+            node.loc = this.createLoc(strToken);
+            return node;
         }
 
         // Character
         if (this.match('CHAR')) {
-            const char = this.advance().value;
-            return t.stringLiteral(char);
+            const charToken = this.advance();
+            const node = t.stringLiteral(charToken.value);
+            node.loc = this.createLoc(charToken);
+            return node;
         }
 
         // NULL
         if (this.match('KEYWORD', 'NULL')) {
-            this.advance();
-            return t.nullLiteral();
+            const nullToken = this.advance();
+            const node = t.nullLiteral();
+            node.loc = this.createLoc(nullToken);
+            return node;
         }
 
-        // Identifier
+        // Booleans (stdbool.h)
+        if (this.match('KEYWORD', 'true') || this.match('KEYWORD', 'false')) {
+            const boolToken = this.advance();
+            const node = t.booleanLiteral(boolToken.value === 'true');
+            node.loc = this.createLoc(boolToken);
+            return node;
+        }
+
+        // Identifier or #define constant
         if (this.match('IDENTIFIER') || this.match('KEYWORD', 'printf') ||
             this.match('KEYWORD', 'scanf') || this.match('KEYWORD', 'malloc') ||
             this.match('KEYWORD', 'free')) {
-            return t.identifier(this.advance().value);
+            const identToken = this.advance();
+            if (identToken.type === 'IDENTIFIER' && this.defines.has(identToken.value)) {
+                const definedVal = this.defines.get(identToken.value)!;
+                let node: t.Expression;
+                if (typeof definedVal === 'number') node = t.numericLiteral(definedVal);
+                else if (typeof definedVal === 'boolean') node = t.booleanLiteral(definedVal);
+                else node = t.stringLiteral(definedVal);
+                node.loc = this.createLoc(identToken);
+                return node;
+            }
+            const node = t.identifier(identToken.value);
+            node.loc = this.createLoc(identToken);
+            return node;
         }
 
         throw new Error(`Unexpected token: ${token.type} '${token.value}' at line ${token.line}`);
@@ -1075,7 +1217,7 @@ class CParser {
 
         const classBody = t.classBody(members);
         const classDecl = t.classDeclaration(t.identifier(name.value), null, classBody);
-        classDecl.loc = this.createLoc(startToken, this.peek());
+        classDecl.loc = this.createLoc(startToken, this.prevToken());
         return classDecl;
     }
 }

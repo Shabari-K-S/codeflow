@@ -72,9 +72,30 @@
     border: 1px solid rgba(56, 189, 248, 0.25);
 }
 
+.flowchart__placeholder--error {
+    border-color: rgba(239, 68, 68, 0.4);
+}
+
+.flowchart__placeholder--error h3 {
+    color: #fca5a5;
+}
+
+.flowchart__parse-error-msg {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: #fecaca !important;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px !important;
+    margin: 10px 0 !important;
+    word-break: break-word;
+}
+
 /* Toolbar */
 .flowchart__toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     padding: 8px 16px;
@@ -82,7 +103,7 @@
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     backdrop-filter: blur(16px);
     z-index: 20;
-    gap: 12px;
+    gap: 8px 12px;
 }
 
 .flowchart__toolbar-left,

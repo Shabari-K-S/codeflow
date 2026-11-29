@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Sparkles, ArrowRight } from 'lucide-react';
 import { CODE_EXAMPLES, type CodeExample } from '../../data/examples';
 import { useStore } from '../../stores/store';
+import { useSessionStore } from '../../stores/sessionStore';
 import './ExamplesModal.css';
 
 interface ExamplesModalProps {
@@ -11,8 +12,18 @@ interface ExamplesModalProps {
 }
 
 export function ExamplesModal({ isOpen, onClose }: ExamplesModalProps) {
-    const { setCode, setLanguage, visualize, execute } = useStore();
+    const { setCode, setLanguage, visualize } = useStore();
+    const setCurrentSessionId = useSessionStore((s) => s.setCurrentSessionId);
     const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', handleEscape);
+        return () => window.removeEventListener('keydown', handleEscape);
+    }, [isOpen, onClose]);
 
     const filteredExamples = CODE_EXAMPLES.filter((ex) => {
         const matchesLang = selectedLanguage === 'all' || ex.language === selectedLanguage;
@@ -20,14 +31,11 @@ export function ExamplesModal({ isOpen, onClose }: ExamplesModalProps) {
     });
 
     const handleSelectExample = (example: CodeExample) => {
+        setCurrentSessionId(null);
         setLanguage(example.language);
         setCode(example.code);
+        visualize();
         onClose();
-        // Give time for state update then visualize & execute
-        setTimeout(() => {
-            visualize();
-            execute();
-        }, 100);
     };
 
     return (
@@ -74,7 +82,7 @@ export function ExamplesModal({ isOpen, onClose }: ExamplesModalProps) {
                                         className={`filter-pill ${selectedLanguage === lang ? 'active' : ''}`}
                                         onClick={() => setSelectedLanguage(lang)}
                                     >
-                                        {lang === 'all' ? 'All' : lang === 'javascript' ? 'JavaScript' : lang === 'python' ? 'Python' : lang.toUpperCase()}
+                                        {lang === 'all' ? 'All' : lang === 'javascript' ? 'JavaScript' : lang === 'python' ? 'Python' : lang === 'java' ? 'Java' : 'C'}
                                     </button>
                                 ))}
                             </div>

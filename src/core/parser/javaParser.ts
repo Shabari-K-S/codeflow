@@ -257,8 +257,23 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
         if (ctx.expression) {
             return this.visit(ctx.expression[0]);
         }
-        // Array initializer not supported yet
+        if (ctx.arrayInitializer) {
+            return this.visit(ctx.arrayInitializer[0]);
+        }
         return this.addLoc(t.nullLiteral(), ctx);
+    }
+
+    arrayInitializer(ctx: any) {
+        const elements: t.Expression[] = [];
+        if (ctx.variableInitializerList) {
+            const listCtx = ctx.variableInitializerList[0].children;
+            if (listCtx.variableInitializer) {
+                listCtx.variableInitializer.forEach((initNode: any) => {
+                    elements.push(this.visit(initNode));
+                });
+            }
+        }
+        return this.addLoc(t.arrayExpression(elements), ctx);
     }
 
     methodDeclaration(ctx: any) {
@@ -383,7 +398,9 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
         if (ctx.whileStatement) {
             return this.visit(ctx.whileStatement);
         }
-        // for, do, etc.
+        if (ctx.forStatement) {
+            return this.visit(ctx.forStatement);
+        }
         return null;
     }
 
@@ -408,6 +425,32 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
         const test = this.visit(ctx.expression[0]);
         const body = this.visit(ctx.statement[0]);
         return this.addLoc(t.whileStatement(test, body), ctx);
+    }
+
+    forStatement(ctx: any) {
+        if (ctx.basicForStatement) return this.visit(ctx.basicForStatement[0]);
+        return null;
+    }
+
+    basicForStatement(ctx: any) {
+        let init: t.VariableDeclaration | t.Expression | null = null;
+        if (ctx.forInit) {
+            const forInitCtx = ctx.forInit[0].children;
+            if (forInitCtx.localVariableDeclaration) {
+                init = this.visit(forInitCtx.localVariableDeclaration[0]);
+            } else if (forInitCtx.statementExpressionList) {
+                const exprs = forInitCtx.statementExpressionList[0].children.statementExpression.map((e: any) => this.visit(e));
+                init = exprs.length === 1 ? exprs[0] : t.sequenceExpression(exprs);
+            }
+        }
+        const test = ctx.expression ? this.visit(ctx.expression[0]) : null;
+        let update: t.Expression | null = null;
+        if (ctx.forUpdate) {
+            const exprs = ctx.forUpdate[0].children.statementExpressionList[0].children.statementExpression.map((e: any) => this.visit(e));
+            update = exprs.length === 1 ? exprs[0] : t.sequenceExpression(exprs);
+        }
+        const body = this.visit(ctx.statement[0]);
+        return this.addLoc(t.forStatement(init, test, update, body), ctx);
     }
 
     returnStatement(ctx: any) {
@@ -466,7 +509,11 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
             ctx.BinaryOperator.forEach((op: any, i: number) => {
                 const operator = op.image;
                 const right = operands[i + 1];
-                root = t.binaryExpression(operator, root, right);
+                if (operator === '&&' || operator === '||') {
+                    root = t.logicalExpression(operator, root, right);
+                } else {
+                    root = t.binaryExpression(operator, root, right);
+                }
             });
         }
 
@@ -474,8 +521,30 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
     }
 
     unaryExpression(ctx: any) {
-        if (ctx.primary) return this.visit(ctx.primary[0]);
-        return t.nullLiteral();
+        if (!ctx.primary) return t.nullLiteral();
+        let expr = this.visit(ctx.primary[0]);
+
+        if (ctx.UnarySuffixOperator) {
+            ctx.UnarySuffixOperator.forEach((opToken: any) => {
+                const op = opToken.image;
+                if (op === '++' || op === '--') {
+                    expr = this.addLoc(t.updateExpression(op, expr, false), ctx);
+                }
+            });
+        }
+
+        if (ctx.UnaryPrefixOperator) {
+            for (let i = ctx.UnaryPrefixOperator.length - 1; i >= 0; i--) {
+                const op = ctx.UnaryPrefixOperator[i].image;
+                if (op === '++' || op === '--') {
+                    expr = this.addLoc(t.updateExpression(op, expr, true), ctx);
+                } else {
+                    expr = this.addLoc(t.unaryExpression(op as any, expr, true), ctx);
+                }
+            }
+        }
+
+        return expr;
     }
 
     primary(ctx: any) {
@@ -510,6 +579,10 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
         return t.nullLiteral();
     }
 
+    parenthesisExpression(ctx: any) {
+        return this.visit(ctx.expression[0]);
+    }
+
     newExpression(ctx: any) {
         // unqualifiedClassInstanceCreationExpression
         // Assuming Structure: new Identifier ( args )
@@ -531,6 +604,13 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
 
     literal(ctx: any) {
         if (ctx.integerLiteral) return this.addLoc(t.numericLiteral(parseInt(ctx.integerLiteral[0].children.DecimalLiteral[0].image)), ctx);
+        if (ctx.floatingPointLiteral) {
+            const floatToken = ctx.floatingPointLiteral[0].children.FloatLiteral?.[0]?.image;
+            if (floatToken) return this.addLoc(t.numericLiteral(parseFloat(floatToken)), ctx);
+        }
+        if (ctx.booleanLiteral) {
+            return this.addLoc(t.booleanLiteral(Boolean(ctx.booleanLiteral[0].children.True)), ctx);
+        }
         if (ctx.StringLiteral) return this.addLoc(t.stringLiteral(JSON.parse(ctx.StringLiteral[0].image)), ctx);
         // ...
         return t.nullLiteral();
@@ -539,7 +619,7 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
     fqnOrRefType(ctx: any) {
         // Identifier (.Identifier)*
         // Flatten to MemberExpression or Identifier
-        let parts: string[] = [];
+        const parts: string[] = [];
 
         if (ctx.fqnOrRefTypePartFirst) {
             // fqnOrRefTypePartFirst -> fqnOrRefTypePartCommon -> Identifier
@@ -581,6 +661,10 @@ export class JavaToBabelVisitor extends BaseJavaCstVisitorWithDefaults {
                 ? this.visit(ctx.methodInvocationSuffix[0].children.argumentList[0])
                 : [];
             return t.callExpression(expr, args);
+        }
+        if (ctx.arrayAccessSuffix) {
+            const indexExpr = this.visit(ctx.arrayAccessSuffix[0].children.expression[0]);
+            return this.addLoc(t.memberExpression(expr, indexExpr, true), ctx);
         }
         return expr; // Ignore other suffixes for now (dims, .class, etc)
     }

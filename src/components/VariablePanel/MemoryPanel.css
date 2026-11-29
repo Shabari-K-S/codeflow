@@ -121,11 +121,11 @@
 }
 
 .allocated {
-    background: rgba(var(--color-accent-green-rgb), 0.1);
+    background: rgba(63, 185, 80, 0.12);
 }
 
 .freed {
-    background: rgba(var(--color-accent-red-rgb), 0.1);
+    background: rgba(248, 81, 73, 0.12);
     opacity: 0.6;
 }
 
